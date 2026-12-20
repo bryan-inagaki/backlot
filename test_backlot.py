@@ -241,6 +241,47 @@ class Brief(unittest.TestCase):
         self.assertEqual(request("/save", body)[0], 200)
         self.assertEqual(b.load("test")["nextAction"], b.FIRST_ACTION)
 
+        # Model a subsequent production with text-only notes and selected media.
+        populated = b.load("test")
+        populated["openQuestions"] = ["Earlier question\r\nsecond line"]
+        reference = self.root / "reference.jpg"
+        take = self.root / "take.mp4"
+        mix = self.root / "mix.wav"
+        export = self.root / "film.mp4"
+        for path in (reference, take, mix, export):
+            path.touch()
+        populated["references"] = [{"label": "Rear view", "path": str(reference)}]
+        populated["delivery"].update(width=1920, height=1080, fps=24, targetFrames=1440)
+        populated["shots"][0].update(selected="v1", takes=[{
+            "id": "v1", "status": "approved", "path": str(take), "seconds": 1,
+        }])
+        populated["audio"].update(selectedMix="mix", mixes=[{
+            "id": "mix", "label": "Final mix", "path": str(mix),
+        }])
+        populated["exports"] = [{
+            "id": "film", "label": "Final cut", "path": str(export), "status": "approved",
+        }]
+        populated["selectedExport"] = "film"
+        b.store("test", populated)
+        code, before = request("/project/test")
+        self.assertEqual(code, 200)
+        questions = ["Earlier question\r\nsecond line", "  Unicode 🌊 <img>\nAnother line"]
+        code, after = save(3, {"openQuestions": questions, "intent": "Refined intent"})
+        self.assertEqual(code, 200)
+        self.assertEqual(after["revision"], 4)
+        self.assertEqual(after["openQuestions"], questions)
+        self.assertFalse(after["openQuestionsReadOnly"])
+        cli = json.loads(self.cli("brief", "show", "test").stdout)
+        self.assertEqual(cli["openQuestions"], questions)
+        self.assertEqual(cli["intent"], "Refined intent")
+        self.assertEqual(cli["delivery"], populated["delivery"])
+        saved = b.load("test")
+        for key in ("references", "delivery", "shots", "audio", "exports", "selectedExport", "continuity"):
+            self.assertEqual(after[key], before[key])
+            self.assertEqual(saved[key], populated[key])
+        self.assertEqual(save(4, {"openQuestions": []})[0], 200)
+        self.assertEqual(json.loads(self.cli("brief", "show", "test").stdout)["openQuestions"], [])
+
     def test_studio_brief_editor_preserves_untouched_controls(self):
         project = b.load("test")
         project["brief"] = "\nOriginal concept\r\n  with space"
