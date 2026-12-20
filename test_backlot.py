@@ -404,6 +404,202 @@ class Brief(unittest.TestCase):
         self.assertEqual(decide(10, "request-changes")[1]["briefReview"]["status"], "draft")
         self.assertEqual(b.load("test")["shots"], populated["shots"])
 
+    def test_project_activity(self):
+        project = b.load("test")
+        first = b.shot("09", "Corner", 24, "Pan")
+        first.update(takes=[dict(id="a", status="unreviewed"),
+                            dict(id="b", status="approved")], selected="b")
+        project["shots"] = [first, b.shot("01", "Other", 48, "")]
+        project["history"] = [{"path": str(self.root / "secret.mp4")}]
+        b.store("test", project)
+
+        def save(op, **details):
+            handler = object.__new__(b.Handler)
+            handler.server = SimpleNamespace(server_port=8765)
+            handler.command = "POST"
+            handler.path = "/save"
+            body = json.dumps(dict(project="test", revision=b.load("test")["revision"],
+                                   op=op, **details)).encode()
+            handler.headers = {"Host": "127.0.0.1:8765", "Origin": "http://127.0.0.1:8765",
+                               "Content-Type": "application/json", "Content-Length": str(len(body))}
+            handler.rfile = io.BytesIO(body)
+            replies = []
+            handler.reply = lambda data, mime="application/json", code=200: replies.append((code, data))
+            handler.do_GET()
+            self.assertEqual(replies[0][0], 200, replies)
+            self.assertNotIn("history", replies[0][1])
+            self.assertNotIn("activity", replies[0][1])
+
+        def entries(since=0):
+            result = self.cli("changes", "test", "--since", str(since))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)["entries"]
+
+        def link(kind, uid, filename):
+            path = self.root / filename
+            path.touch()
+            argv = ["backlot.py", "link", "test", kind, uid, str(path)]
+            with patch.object(sys, "argv", argv), patch.object(b, "probe", return_value={"seconds": 1}):
+                b.main()
+
+        save("plan", shot="09", title="Corner", frames=36, direction="Pan")
+        note = str(self.root / "literal.mp4")
+        save("note", shot="09", id="a", note=note)
+        save("review", shot="09", id="b", status="changes")
+        path = self.root / "attachment.mp4"
+        path.touch()
+        with patch.object(sys, "argv", ["backlot.py", "attach", "test", "09", "c", str(path)]), \
+             patch.object(b, "probe", return_value={"seconds": 1}), \
+             patch.object(b, "poster", return_value="thumbs/private.jpg"):
+            b.main()
+        expected = [
+            dict(revision=1, op="plan", shot="09", previousFrames=24, frames=36, fields=["frames"]),
+            dict(revision=2, op="note", shot="09", take="a", note=note),
+            dict(revision=3, op="review", shot="09", take="b", previousStatus="approved",
+                 status="changes", clearedSelection="b"),
+            dict(revision=4, op="attach", shot="09", take="c", status="unreviewed"),
+        ]
+        self.assertEqual(entries(), expected)
+        self.assertEqual(entries(2), expected[2:])
+        self.assertEqual(entries(4), [])
+        reordered = b.load("test")
+        reordered["shots"].reverse()
+        reordered["shots"][1]["takes"].reverse()
+        b.store("test", reordered)
+        self.assertEqual(entries(), expected)
+        save("plan", shot="09", title="Corner", frames=36, direction="Pan")
+        save("add", title="New", frames=24, direction="", shot="unrelated", id="unrelated")
+        save("note", shot="09", note="Shot note")
+        save("review", shot="09", id="a", status="approved")
+        save("select", shot="09", id="a")
+        for kind, uid, filename in (("storyboard", "09", "board.jpg"), ("previs", "09", "previs.mp4"),
+                                    ("reference", "ref", "ref.jpg"), ("stem", "stem", "stem.wav"),
+                                    ("mix", "mix", "mix.wav"), ("film", "film", "film.mp4")):
+            link(kind, uid, filename)
+        save("mix", id="mix", shot="unrelated")
+        save("export", id="film")
+        save("brief", brief="Brief", continuity=[])
+        save("briefPatch", patch={"continuity": ["Keep"]})
+        self.assertEqual(self.update(19, {"intent": "New"}).returncode, 0)
+        save("briefReview", action="submit")
+        self.assertEqual(self.cli("brief", "request-changes", "test", "--revision", "21").returncode, 0)
+        self.assertEqual(self.cli("brief", "submit", "test", "--revision", "22").returncode, 0)
+        self.assertEqual(self.cli("brief", "approve", "test", "--revision", "23").returncode, 0)
+        log = entries()
+        self.assertEqual([e["revision"] for e in log], list(range(1, 25)))
+        self.assertEqual(log[4:], [
+            dict(revision=5, op="plan", shot="09", previousFrames=36, frames=36, fields=[]),
+            dict(revision=6, op="add", shot="03", frames=24),
+            dict(revision=7, op="note", shot="09", take=None, note="Shot note"),
+            dict(revision=8, op="review", shot="09", take="a", previousStatus="unreviewed",
+                 status="approved", clearedSelection=None),
+            dict(revision=9, op="select", shot="09", previous=None, selected="a"),
+            *[dict(revision=n, op="link", kind=kind, id=uid) for n, (kind, uid) in enumerate(
+                (("storyboard", "09"), ("previs", "09"), ("reference", "ref"),
+                 ("stem", "stem"), ("mix", "mix"), ("film", "film")), 10)],
+            dict(revision=16, op="mix", previous=None, selected="mix"),
+            dict(revision=17, op="export", previous=None, selected="film"),
+            dict(revision=18, op="brief", fields=["brief", "continuity"]),
+            dict(revision=19, op="briefPatch", fields=["continuity"]),
+            dict(revision=20, op="briefPatch", fields=["intent"]),
+            *[dict(revision=n, op="briefReview", action=action) for n, action in enumerate(
+                ("submit", "request-changes", "submit", "approve"), 21)],
+        ])
+        saved = b.load("test")
+        self.assertEqual(saved["history"], project["history"])
+        self.assertEqual(saved["briefReview"]["approvals"][0]["revision"], 24)
+        public, files = b.public("test", saved)
+        self.assertNotIn("activity", public)
+        self.assertNotIn("history", public)
+        self.assertNotIn(self.root / "secret.mp4", files.values())
+        self.assertNotIn(Path(note), files.values())
+
+    def test_plan_repairs_legacy_boolean_frames(self):
+        for frames in (24, 1):
+            with self.subTest(frames=frames):
+                project = b.fresh("Legacy", "")
+                legacy_shot = b.shot("01", "Corner", 1, "Pan")
+                legacy_shot["frames"] = True
+                project["shots"] = [legacy_shot]
+                b.store("test", project)
+
+                def save(value):
+                    return b.mutate("test", lambda p: b.change(p, dict(
+                        op="plan", revision=0, shot="01", title="Corner",
+                        frames=value, direction="Pan")))
+
+                with self.assertRaises(ValueError):
+                    save(True)
+                self.assertIs(b.load("test")["shots"][0]["frames"], True)
+                save(frames)
+                saved = b.load("test")
+                self.assertIs(type(saved["shots"][0]["frames"]), int)
+                self.assertEqual(saved["shots"][0]["frames"], frames)
+                entry, = b.changes(saved, 0)["entries"]
+                self.assertIs(type(entry["previousFrames"]), int)
+                self.assertEqual(entry, dict(revision=1, op="plan", shot="01",
+                    previousFrames=1, frames=frames, fields=["frames"] if frames != 1 else []))
+
+    def test_activity_legacy_and_invalid(self):
+        project = b.load("test")
+        del project["activity"]
+        project["revision"] = 4
+        project["history"] = [{"op": "old", "path": "/legacy/private.mp4"}]
+        b.store("test", project)
+        target = b.folder("test") / "project.json"
+        original = target.read_bytes()
+        def read(since):
+            result = self.cli("changes", "test", "--since", str(since))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+        self.assertEqual(read(0), dict(revision=4, baseline=4, complete=False, entries=[]))
+        self.assertEqual(read(4), dict(revision=4, baseline=4, complete=True, entries=[]))
+        self.assertEqual(target.read_bytes(), original)
+        for cursor in ("-1", "1.5", "5", "x"):
+            result = self.cli("changes", "test", "--since", cursor)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"revision", result.stderr.lower())
+        self.assertEqual(self.update(4, {"brief": project["brief"]}).returncode, 0)
+        entry = dict(revision=5, op="briefPatch", fields=["brief"])
+        self.assertEqual(read(0), dict(revision=5, baseline=4, complete=False, entries=[entry]))
+        self.assertEqual(read(4), dict(revision=5, baseline=4, complete=True, entries=[entry]))
+        self.assertEqual(read(5), dict(revision=5, baseline=4, complete=True, entries=[]))
+        saved = b.load("test")
+        self.assertEqual(saved["history"], project["history"])
+        malformed_events = [
+            dict(op="brief", fields=["brief"]),
+            dict(op="brief", fields=["continuity", "intent"]),
+            dict(op="briefPatch", fields=[]),
+            dict(op="briefPatch", fields=["continuity", "brief"]),
+            dict(op="add", shot="", frames=24),
+            dict(op="note", shot="01", take=None, note=""),
+            dict(op="note", shot="01", take="", note="text"),
+            dict(op="note", shot="01", take=None, note=" " * 3),
+            dict(op="plan", shot="01", previousFrames=24, frames=36, fields=[]),
+            dict(op="plan", shot="01", previousFrames=24, frames=24, fields=["frames"]),
+            dict(op="review", shot="01", take="a", previousStatus="approved",
+                 status="changes", clearedSelection="b"),
+            dict(op="review", shot="01", take="a", previousStatus="approved",
+                 status="approved", clearedSelection="a"),
+        ]
+        for invalid in (None, {}, {"baseline": 4}, {"entries": []},
+                        {"baseline": 4, "entries": []}, {"baseline": 4, "entries": [entry, entry]},
+                        {"baseline": 4, "entries": [dict(entry, revision=4)]},
+                        {"baseline": 4, "entries": [dict(entry, path="/secret.mp4")]},
+                        {"baseline": True, "entries": [entry]}, {"baseline": 6, "entries": []},
+                        {"baseline": 4, "entries": [dict(entry, op="unknown")]},
+                        *[dict(baseline=4, entries=[dict(event, revision=5)])
+                          for event in malformed_events]):
+            with self.subTest(invalid=invalid):
+                saved["activity"] = invalid
+                b.store("test", saved)
+                original = target.read_bytes()
+                for result in (self.cli("changes", "test", "--since", "4"),
+                               self.update(5, {"brief": "new"})):
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(b"activity", result.stderr)
+                self.assertEqual(target.read_bytes(), original)
+
     def test_studio_brief_editor_preserves_untouched_controls(self):
         project = b.public("test", b.load("test"))[0]
         project["brief"] = "\nOriginal concept\r\n  with space"
@@ -871,13 +1067,15 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
         with b.project_lock("test"):
             with patch.object(b, "LOCK_TIMEOUT", 0.01):
                 with self.assertRaisesRegex(ValueError, "busy"):
-                    b.mutate("test", lambda p: p.update(brief="lost"))
+                    b.mutate("test", lambda p: b.update_brief(p, {"brief": "lost"}, 0))
         with patch.object(b.os, "replace", side_effect=OSError("interrupted")):
             with self.assertRaises(OSError):
-                b.mutate("test", lambda p: p.update(brief="lost"))
+                b.mutate("test", lambda p: b.update_brief(p, {"brief": "lost"}, 0))
         self.assertEqual(b.load("test"), original)
         self.assertEqual(self.update(0, {"brief":"saved"}).returncode, 0)
         self.assertNotEqual(self.update(0, {"brief":"stale"}).returncode, 0)
+        self.assertEqual(b.changes(b.load("test"), 0)["entries"],
+                         [dict(revision=1, op="briefPatch", fields=["brief"])])
 
     def test_competing_processes(self):
         script = "import backlot as b; from pathlib import Path; import sys; b.PROJECTS=Path(sys.argv.pop(1)); sys.exit(b.main())"
@@ -895,6 +1093,8 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
         self.assertEqual(sum(p.returncode == 0 for p in processes), 1)
         winner = next(i for i, p in enumerate(processes) if p.returncode == 0)
         self.assertEqual(b.load("test")["brief"], str(winner))
+        self.assertEqual(b.changes(b.load("test"), 0)["entries"],
+                         [dict(revision=1, op="briefPatch", fields=["brief"])])
 
     def test_competing_approval_processes(self):
         self.assertEqual(self.cli("brief", "submit", "test", "--revision", "0").returncode, 0)
@@ -922,7 +1122,7 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
                          [{"number": 1, "revision": 2, "creative": b.creative_copy(saved)}])
 
     def test_attach_race(self):
-        b.mutate("test", lambda p: p["shots"].append(b.shot("01", "A", 24, "")))
+        b.mutate("test", lambda p: b.change(p, dict(op="add", revision=0, title="A", frames=24, direction="")))
         barrier = threading.Barrier(2)
         paths = [self.root / name for name in ("a.mp4", "b.mp4")]
         for path in paths:
@@ -946,3 +1146,5 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
         takes = b.load("test")["shots"][0]["takes"]
         self.assertEqual(len(takes), 1)
         self.assertEqual((b.folder("test") / takes[0]["poster"]).read_text(), takes[0]["path"])
+        self.assertEqual(b.changes(b.load("test"), 1)["entries"],
+                         [dict(revision=2, op="attach", shot="01", take="take", status="unreviewed")])

@@ -152,3 +152,25 @@ Extend brief show with status, any warning and latest approval identifier. Docum
 
 - Restoring an old snapshot, tracking every draft edit, fine-grained text diffs, reviewer accounts, signatures and protection against deliberate file tampering.
 - Structured proposals (#15), storyboard approval (#5), automatic merging and live cross-session updates.
+
+## Project saves and activity since a revision (#18)
+
+The first slice of #17 extends the shared project writer. A filmmaker can edit offline and later ask which changes were saved after a known revision.
+
+For each successful studio save or CLI attach, link, brief update or brief decision, persist one ordered activity entry in project.json with the resulting revision under the same lock and atomic replacement. Count accepted saves even when values stay the same. Creation and initial import are baselines. Preserve legacy history unchanged on disk. Stop appending the old pre-save entries. Keep approval snapshots separate.
+
+Record the operation and actual affected IDs from the saved edit, never list positions or unrelated request fields. Include the assigned shot ID and frames on addition, old and new frame counts and changed field names on plan saves, saved note text and optional take ID on notes, previous and resulting status and any selection cleared on review, and previous and resulting IDs on selections. Identify attachments by shot and take and initial status, links by kind and target ID, brief saves by fields edited and brief decisions by action. Retain historical details across later edits. Preserve literal note text as inert content even when the author typed a path. Never copy paths or filenames from media records, raw requests or creative snapshots into activity.
+
+Document `python3 backlot.py changes PROJECT --since N` in README. Read one saved project without rewriting it. Return JSON with current revision, baseline revision after which coverage is reliable, whether the requested range is complete, and entries in increasing order for N < revision ≤ current. At current return an empty complete result. Reject invalid, negative or future cursors with a nonzero exit and clear diagnostic. Use existing project, revision and brief validation. Only absence of the entire activity object denotes a legacy baseline at the existing revision (zero if absent). When present it must contain both baseline and entries, with exactly one entry per revision from baseline + 1 through current. Null or partial records are invalid. Keep that boundary on subsequent saves. Return the known suffix when N predates it. Never infer events from legacy history. Reject malformed modern activity, gaps and duplicates on changes reads and before writes with a useful error and no rewrite.
+
+Exclude legacy history and new activity from browser project responses and media discovery. Keep existing studio editing, media access controls and brief review intact. No new endpoint or UI.
+
+**Must do:**
+
+- With local fixtures, save a duration change, a note on one take and a changes decision on another via the studio, then attach via CLI. Verify ordered details and stable IDs from a fresh process across different cursors and after reordering.
+- Cover all save routes, including brief approvals and links. Verify one entry per committed revision and none for rejected, stale, losing concurrent or failed writes.
+- Test unchanged legacy reads, incomplete coverage across the first new save, invalid history and cursors, and browser path privacy. Document usage and pass the existing suite.
+
+**May miss:**
+
+- Reconstructing older edits, full text diffs, manual file edits, feedback states, checkpoints, automatic refresh and take comparison.
