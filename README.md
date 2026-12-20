@@ -14,7 +14,7 @@ Open [Backlot](http://127.0.0.1:4270) while the server is running. Stop it with 
 
 - **Shots** opens the selected take. Switch between revisions, storyboard and previs. Approve a take, then select it. Marking that take as rejected or needing work clears its selection. Notes stay with the shot and identify the take when applicable. Times are minutes, seconds and frames. The end frame is exclusive.
 - **Film & sound** plays existing files. Changing a dropdown auditions a version. Select a mix to save the preference. Choose embedded audio to hear the export itself. Separate audio playback is approximate and starts at film time zero. Changes to the shot list never rewrite existing exports.
-- **Brief** keeps the concept, references and continuity notes together.
+- **Brief** opens first for projects with no shots. Read the concept, explore open questions and keep the saved next action, references and continuity notes within reach.
 - **＋** creates a project. Pick a unique lowercase folder ID. Add shots in order with frame counts, action and camera directions.
 
 ## Work with Codex
@@ -75,3 +75,63 @@ python3 backlot.py brief show night-race
 The editable keys are `brief` (the original concept), `intent`, `audience`, `desiredEmotionalResponse`, `storyBeats`, `charactersAndSubjects`, `locations`, `visualStyle`, `cinematography`, `lighting`, `sound`, `music`, `dialogue`, `durationGoal`, `aspectRatio`, `deliveryRequirements`, `constraints`, `exclusions`, `openQuestions` and `nextAction`. All are text except `openQuestions`, an ordered array of strings. Use an empty string or empty array to clear a value. Omitted keys keep their stored values. Legacy non-text questions are retained and cannot be replaced through this command. The show command reports actual delivery settings separately from creative goals.
 
 Each update returns the new revision. If the revision is stale or the project is busy, reread it and reconcile your edits before submitting again. Each UTF-8 patch must fit within 65,536 bytes including whitespace. Submit smaller patches with successive current revisions when needed. Concurrent manual edits to project.json are unsupported.
+
+## Guided discovery
+
+Start with a single idea, a partially developed brief or a supplied treatment.
+Create a project once, then use the current revision from `brief show` for every
+save. The Brief tab in the studio is available before the first shot and edits
+one section at a time. Save sends only that section's changed values. Cancel
+discards local edits. After a failed save, copy the draft and reload the project
+before reconciling. Keep each request within 65,536 UTF-8 bytes, including the
+JSON envelope in the studio.
+
+The brief leads with your concept and intended feeling. Use **Read full
+treatment** when the concept is long. Browse open questions with the arrows
+or expand **All questions**; neither action edits the brief. A saved next
+action appears beside the questions, with automatic prompts labelled as
+suggestions. Each editable section retains a local Edit button. Shots and
+Film & sound remain available in the navigation.
+
+**One-line idea.** “An amateur racer drives through the night.” Ask what the
+audience should feel and which visible details need to stay consistent. If the
+filmmaker chooses suspense and agrees to retain the rear wrap, save those
+decisions and keep the missing rear view open.
+
+```sh
+python3 backlot.py new night-drive "Night Drive"
+python3 backlot.py brief show night-drive
+python3 backlot.py brief update night-drive --revision 0 <<'JSON'
+{"brief":"An amateur racer drives through the night.","desiredEmotionalResponse":"Suspense","constraints":"Retain the rear wrap.","openQuestions":["What does the rear wrap look like?"],"nextAction":"Gather the rear view."}
+JSON
+```
+
+**Partial brief.** On resume, summarize suspense, the wrap constraint, the
+unanswered rear view and the next action. If the filmmaker supplies a cockpit
+constraint but defers the helmet, append the new requirement and unanswered
+choice while leaving the earlier direction intact.
+
+```sh
+python3 backlot.py brief show night-drive
+python3 backlot.py brief update night-drive --revision 1 <<'JSON'
+{"constraints":"Retain the rear wrap.\nKeep the cockpit layout consistent.","openQuestions":["What does the rear wrap look like?","Which helmet should the racer wear?"],"nextAction":"Gather rear and cockpit views."}
+JSON
+```
+
+**Treatment.** For a new treatment, create a separate project and save the
+filmmaker's original prose verbatim. Record any agreed story beats separately.
+If delivery goals are still undecided, leave them open. A suggested soundtrack
+can remain an outstanding question until the filmmaker chooses it.
+
+```sh
+python3 backlot.py new tidal "Tidal"
+python3 backlot.py brief show tidal
+python3 backlot.py brief update tidal --revision 0 <<'JSON'
+{"brief":"A fisher waits on the shore.\nThe tide rises as the last boat returns.","storyBeats":"Waiting\nReturn","openQuestions":["Music or natural sound?","What duration is intended?"],"nextAction":"Discuss sound and duration."}
+JSON
+```
+
+These examples use the revisions produced by the preceding commands. For
+existing projects always reread the saved brief and reconcile conflicting
+changes before submitting a new revision. A saved draft records creative
+direction without production approval.

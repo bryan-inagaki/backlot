@@ -15,7 +15,12 @@ let p,
   film,
   mix,
   timer,
-  initialEditor;
+  initialEditor,
+  editor,
+  loading = false,
+  loadSequence = 0,
+  saving = false,
+  questionIndex = 0;
 const find = (a, id) => a.find((x) => x.id === id),
   current = () => p.shots[index],
   chosen = (s) => find(s.takes, s.selected) || s.takes.at(-1);
@@ -48,45 +53,137 @@ function notify(msg) {
   timer = setTimeout(() => ($("output").hidden = true), 4200);
 }
 async function api(url, data) {
-  const r = await fetch(
-    url,
-    data
-      ? {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(data),
-        }
-      : {},
-  );
-  const json = await r.json();
-  if (!r.ok) throw Error(json.error);
-  return json;
+  const controller = new AbortController();
+  let timeout;
+  try {
+    const request = (async () => {
+      const r = await fetch(url, data ? {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(data),
+        signal: controller.signal,
+      } : { signal: controller.signal });
+      const json = await r.json();
+      if (!r.ok) throw Error(json.error);
+      return json;
+    })();
+    return await Promise.race([request, new Promise((_, reject) => {
+      timeout = setTimeout(() => {
+        controller.abort();
+        reject(Error(data
+          ? "Save timed out. The server may have saved the change. Reload before retrying."
+          : "Load timed out. Try loading the project again."));
+      }, 10000);
+    })]);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+function validateProject(project) {
+  const object = value => value && typeof value === "object" && !Array.isArray(value);
+  const records = value => Array.isArray(value) && value.every(object);
+  const textList = value => Array.isArray(value) && value.every(x => typeof x === "string");
+  if (!object(project) || typeof project.title !== "string" ||
+      !Number.isInteger(project.revision) || project.revision < 0 ||
+      !object(project.delivery) || !Number.isFinite(project.delivery.fps) ||
+      project.delivery.fps <= 0 || !Number.isFinite(project.delivery.targetFrames) ||
+      !records(project.shots) || !records(project.references) ||
+      !records(project.exports) || !object(project.audio) ||
+      !records(project.audio.mixes) || !records(project.audio.stems) ||
+      !textList(project.continuity) || !textList(project.openQuestions) ||
+      !Object.values(sections).every(([, fields]) => Object.keys(fields).every(key =>
+        key === "continuity" || key === "openQuestions" || typeof project[key] === "string")) ||
+      !project.shots.every(s => records(s.takes) && records(s.notes))) {
+    throw Error("Invalid project response. Reload before editing.");
+  }
+}
+function installProject(project, newProject) {
+  validateProject(project);
+  const previous = { p, pid, index, tab, mode, tid, film, mix, questionIndex };
+  try {
+    p = project;
+    questionIndex = 0;
+    if (newProject !== undefined) {
+      pid = newProject;
+      if (newProject !== previous.pid) tab = p.shots.length ? 0 : 2;
+      film = p.selectedExport || p.exports[0]?.id;
+      mix = p.audio.selectedMix || "";
+      jump(pid === "summit-point" && p.shots.length >= 15 ? 14 : 0);
+    } else {
+      render();
+    }
+  } catch (err) {
+    ({ p, pid, index, tab, mode, tid, film, mix, questionIndex } = previous);
+    if (p) render();
+    throw err;
+  }
 }
 async function save(op, fields = {}) {
-  p = await api("/save", {
-    project: pid,
-    revision: p.revision,
-    op,
-    shot: current()?.id,
-    ...fields,
-  });
-  render();
-  notify("Saved to " + p.title);
+  if (saving || loading) return;
+  const project = pid;
+  const revision = p.revision;
+  freezeEditor(true);
+  try {
+    const updated = await api("/save", {
+      project,
+      revision,
+      op,
+      shot: current()?.id,
+      ...fields,
+    });
+    if (project !== pid) return;
+    installProject(updated);
+    notify("Saved to " + p.title);
+  } finally {
+    freezeEditor(false);
+  }
 }
 async function load(id) {
-  const list = await api("/projects");
-  pid = id || list[0]?.id;
-  $("#projects").innerHTML = options(list, pid, (x) => x.title);
-  if (!pid) {
-    $("main").innerHTML =
-      "<h1>Plan your first film</h1>" + btn("new", "New project", "gold");
+  if (saving || (editor && Object.keys(editorPatch()).length
+      && !confirm("Discard unsaved brief edits if the project reload succeeds?"))) {
+    $("#projects").value = pid;
     return;
   }
-  p = await api("/project/" + pid);
-  tab = 0;
-  film = p.selectedExport || p.exports[0]?.id;
-  mix = p.audio.selectedMix || "";
-  jump(pid === "summit-point" && p.shots.length >= 15 ? 14 : 0);
+  const sequence = ++loadSequence;
+  loading = true;
+  $("main").inert = $("nav").inert = true;
+  $("dialog").inert = true;
+  try {
+    const list = await api("/projects");
+    const next = id || list[0]?.id;
+    const project = next ? await api("/project/" + encodeURIComponent(next)) : null;
+    if (sequence !== loadSequence) return;
+    const projectOptions = options(list, next, (x) => x.title);
+    if (next) {
+      installProject(project, next);
+    } else {
+      pid = next;
+      p = null;
+      $("nav").innerHTML = "";
+      $("main").innerHTML =
+        "<h1>Plan your first film</h1>" + btn("new", "New project", "gold");
+    }
+    $("#projects").innerHTML = projectOptions;
+    if (editor) {
+      editor = null;
+      $("dialog").close();
+    }
+  } catch (err) {
+    if (sequence !== loadSequence) return;
+    if (p) {
+      $("#projects").value = pid;
+      render();
+      notify("Could not load project. " + err.message);
+    } else {
+      $("main").innerHTML = "<p>Could not load projects.</p>" + btn("reload", "Retry");
+    }
+  } finally {
+    if (sequence === loadSequence) {
+      loading = false;
+      $("main").inert = $("nav").inert = false;
+      $("dialog").inert = false;
+    }
+  }
 }
 function jump(n) {
   index = n;
@@ -95,18 +192,20 @@ function jump(n) {
   render();
 }
 function render() {
-  document.querySelectorAll("video,audio").forEach((el) => el.pause());
-  document.title = p.title + " · Backlot";
-  $("nav").innerHTML = ["Shots", "Film & sound", "Brief"]
+  const navigation = ["Shots", "Film & sound", "Brief"]
     .map((x, i) => btn("tab" + i, x, i === tab ? "active" : ""))
     .join("");
   const total =
     p.shots.reduce((a, s) => a + s.frames, 0) +
     Object.values(p.bumpers || {}).reduce((a, b) => a + b, 0);
   const count = p.shots.filter((s) => s.selected).length;
-  $("main").innerHTML =
-    `<div class="row spread intro"><h1>${esc(p.title)}</h1><div class="stats">${count} / ${p.shots.length} selected　 ·　 ${p.delivery.fps} fps　 ·　 ${clock(total)} ${total === p.delivery.targetFrames ? "" : " / " + clock(p.delivery.targetFrames)}</div></div>` +
+  const content =
+    (tab === 2 ? "" : `<div class="row spread intro"><h1>${esc(p.title)}</h1><div class="stats">${count} / ${p.shots.length} selected　 ·　 ${p.delivery.fps} fps　 ·　 ${clock(total)} ${total === p.delivery.targetFrames ? "" : " / " + clock(p.delivery.targetFrames)}</div></div>`) +
     [shots, screening, brief][tab]();
+  document.querySelectorAll("video,audio").forEach((el) => el.pause());
+  document.title = p.title + " · Backlot";
+  $("nav").innerHTML = navigation;
+  $("main").innerHTML = content;
   if (tab === 1) sync();
 }
 function shots() {
@@ -211,8 +310,213 @@ function sync() {
       a.currentTime = v.currentTime;
   };
 }
+const sections = {
+  concept: ["Concept", { brief: "Concept" }],
+  questions: ["Outstanding questions", { openQuestions: "Questions" }],
+  action: ["Next action", { nextAction: "Next action" }],
+  intent: ["Audience and intent", { audience: "Audience", intent: "Intent", desiredEmotionalResponse: "Desired emotional response" }],
+  story: ["Story and subjects", { storyBeats: "Story beats", charactersAndSubjects: "Characters and subjects", locations: "Locations" }],
+  image: ["Image", { visualStyle: "Visual style", cinematography: "Cinematography", lighting: "Lighting" }],
+  sound: ["Sound", { sound: "Sound", music: "Music", dialogue: "Dialogue" }],
+  delivery: ["Delivery goals", { durationGoal: "Duration goal", aspectRatio: "Aspect ratio", deliveryRequirements: "Delivery requirements" }],
+  constraints: ["Constraints", { constraints: "Constraints", exclusions: "Exclusions" }],
+  continuity: ["Continuity", { continuity: "Continuity" }],
+};
+function editSection(id) {
+  return `<button data-a="section-${id}" class="plain" aria-label="Edit ${sections[id][0]}">Edit</button>`;
+}
+function availableQuestions() {
+  return p.openQuestions.filter(q => q.trim());
+}
+function questionList(questions) {
+  return "<ol>" + questions.map(q => "<li><p>" + esc(q) + "</p></li>").join("") + "</ol>";
+}
+function workingArea() {
+  const questions = availableQuestions();
+  const legacy = p.openQuestionsReadOnly;
+  const action = p.nextAction.trim();
+  const isDefault = !p.nextActionExplicit &&
+    ["Plan the first shot.", "Review the shot list and reference coverage."].includes(p.nextAction);
+  const actionLabel = isDefault ? "Suggested next action" : "Next action";
+  let questionContent = "<p class='muted'>No open questions recorded.</p>";
+  if (legacy) {
+    questionContent = "<p>Legacy non-text questions are read-only. Other sections can still be edited.</p>" +
+      questionList(p.openQuestions);
+  } else if (questions.length) {
+    questionContent = `<p class="focused-question" id="focused-question" aria-live="polite">${esc(questions[questionIndex])}</p>
+      <div class="question-controls">
+      ${questions.length > 1 ? '<div class="row question-nav"><button data-a="browse-prev" aria-label="Previous question">←</button><button data-a="browse-next" aria-label="Next question">→</button></div>' : ""}
+      <details><summary>All questions</summary>${questionList(p.openQuestions)}</details></div>`;
+  }
+  const questionBlock = `<div class="working-questions"><div class="row spread"><h2>Open questions</h2>
+    <div class="row">${questions.length && !legacy ? `<span class="question-count" id="question-count">${questionIndex + 1} / ${questions.length}</span>` : ""}
+    ${legacy ? "" : editSection("questions")}</div></div>${questionContent}</div>`;
+  const actionBlock = `<div class="working-action"><div class="row spread"><h2>${actionLabel}</h2>${editSection("action")}</div>
+    <p class="${action && !isDefault && !questions.length ? "focused-question" : "muted"}">${action ? esc(p.nextAction) : "No next action recorded."}</p></div>`;
+  return '<div class="brief-working">' +
+    (questions.length || legacy || !action || isDefault ? questionBlock + actionBlock : actionBlock + questionBlock) + '</div>';
+}
+function browseQuestion(delta) {
+  if (p.openQuestionsReadOnly) return;
+  const questions = availableQuestions();
+  if (!questions.length) return;
+  questionIndex = (questionIndex + delta + questions.length) % questions.length;
+  $("#focused-question").textContent = questions[questionIndex];
+  $("#question-count").textContent = (questionIndex + 1) + " / " + questions.length;
+}
+function briefSection(id) {
+  const [title, fields] = sections[id];
+  const content = Object.entries(fields).filter(([key]) =>
+    key !== "desiredEmotionalResponse" && (Array.isArray(p[key]) ? p[key].length : p[key].trim())).map(([key, label]) => {
+    const value = p[key];
+    return (Object.keys(fields).length > 1 ? "<strong>" + label + "</strong>" : "") +
+      (Array.isArray(value)
+        ? value.map(x => "<p>" + esc(x) + "</p>").join("")
+        : "<p>" + esc(value) + "</p>");
+  }).join("");
+  const prompt = id === "intent" ? "Add audience or intent." : "Not recorded.";
+  return `<section class="brief-section"><div class="row spread"><h3>${title}</h3>${editSection(id)}</div><div>${content || "<p>" + prompt + "</p>"}</div></section>`;
+}
 function brief() {
-  return `<section><b>PROJECT BRIEF</b><h2>${esc(p.brief || p.title)}</h2><p>Target · ${clock(p.delivery.targetFrames)} at ${p.delivery.fps} fps</p>${btn("brief", "Edit brief")}<hr><h3>Continuity</h3>${p.continuity.map((x) => "<p>" + esc(x) + "</p>").join("")}<div class="refs">${p.references.map((x) => '<a target="_blank" href="' + x.path + '"><img src="' + x.path + '" alt="">' + esc(x.label) + "</a>").join("")}</div></section>`;
+  const delivery = p.delivery;
+  const format = delivery.width && delivery.height ? esc(delivery.width) + " × " + esc(delivery.height) : "Resolution unset";
+  const concept = p.brief.trim() ? p.brief : "";
+  const long = concept.length > 550 || concept.split("\n").length > 8;
+  const treatment = long
+    ? `<div class="treatment"><p class="concept-text treatment-preview">${esc(concept.split("\n").slice(0, 8).join("\n").slice(0, 550))}…</p><details><summary>Read full treatment</summary><p class="concept-text">${esc(concept)}</p></details></div>`
+    : `<p class="concept-text">${esc(concept || "Start with a sentence about your film.")}</p>`;
+  const references = p.references.map(x => x.path
+    ? '<a target="_blank" href="' + esc(x.path) + '"><img src="' + esc(x.path) + '" alt="">' + esc(x.label) + '</a>'
+    : '<p>' + esc(x.label) + '</p>').join("") || "<p>No references recorded.</p>";
+  return `<div class="brief-page"><div class="brief-opening"><div class="brief-lead">
+    <div class="row brief-kicker"><p class="brief-eyebrow">Creative brief</p><p class="brief-meta">${duration(delivery.targetFrames)} · ${esc(delivery.fps)} fps · ${format}</p></div>
+    <h1>${esc(p.title)}</h1>
+    <div class="row spread"><h2>Concept</h2>${editSection("concept")}</div>${treatment}
+    ${p.desiredEmotionalResponse.trim() ? `<div class="row spread"><h2>Intended feeling</h2>${editSection("intent")}</div><p class="brief-feeling">${esc(p.desiredEmotionalResponse)}</p>` : ""}
+    </div>${workingArea()}</div>
+    ${["intent", "story", "image", "sound", "constraints", "continuity"].map(briefSection).join("")}
+    <section class="brief-section"><h3>References</h3><div class="refs">${references}</div></section>
+    ${briefSection("delivery")}
+    <section class="brief-section"><h3>Actual delivery</h3><p>Target · ${clock(delivery.targetFrames)} at ${esc(delivery.fps)} fps · ${format}</p></section>
+    </div>`;
+}
+function textArea(name, label, value) {
+  // The extra newline protects a literal leading newline in HTML textareas.
+  return '<label>' + label + '<textarea name="' + name + '" rows="4">\n' + esc(value) + '</textarea></label>';
+}
+function sectionModal(id) {
+  if (loading || saving || (id === "questions" && p.openQuestionsReadOnly)) return;
+  const [title, fields] = sections[id];
+  editor = { project: pid, revision: p.revision, id, fields, originals: {}, questions: [], nextActionTouched: false };
+  let controls = "";
+  if (id === "questions") {
+    controls = '<div id="question-list"></div><button type="button" data-a="question-add">Add question</button>';
+  } else {
+    controls = Object.entries(fields).map(([key, label]) =>
+      textArea(key, label, key === "continuity" ? p.continuity.join("\n") : p[key] ?? "")).join("");
+  }
+  $("dialog").innerHTML = '<form id="section-editor"><h2>' + title + '</h2>' + controls +
+    '<p id="editor-status" role="status"></p><div class="row spread"><button type="button" data-a="cancel">Cancel</button><button class="gold">Save</button></div></form>';
+  if (id === "questions") {
+    for (const question of p.openQuestions) addQuestion(question);
+  } else {
+    for (const key of Object.keys(fields)) {
+      const control = $("dialog").querySelector('[name="' + key + '"]');
+      editor.originals[key] = { original: p[key] ?? "", displayed: control.value };
+    }
+  }
+  $("dialog").showModal();
+}
+function addQuestion(value = "", inserted = false) {
+  const row = document.createElement("div");
+  row.className = "question-row";
+  row.innerHTML = textArea("question", "Question", value) +
+    '<button type="button" data-a="question-remove">Remove question</button>';
+  $("#question-list").append(row);
+  const control = row.querySelector("textarea");
+  const item = { row, control, original: value, displayed: control.value };
+  editor.questions.push(item);
+  if (inserted) control.focus();
+}
+function editorPatch() {
+  if (!editor) return {};
+  if (editor.id === "questions") {
+    const list = editor.questions.map(q => q.control.value === q.displayed ? q.original : q.control.value);
+    return JSON.stringify(list) === JSON.stringify(p.openQuestions) ? {} : { openQuestions: list };
+  }
+  const patch = {};
+  for (const [key, entry] of Object.entries(editor.originals)) {
+    const value = $("dialog").querySelector('[name="' + key + '"]').value;
+    if (value !== entry.displayed || (key === "nextAction" && editor.nextActionTouched)) {
+      patch[key] = key === "continuity" ? value.split("\n").map(x => x.trim()).filter(Boolean) : value;
+    }
+  }
+  return patch;
+}
+function showEditorStatus(message) {
+  $("#editor-status").textContent = message;
+}
+function discardEditor() {
+  if (saving || loading) return false;
+  if (editor && Object.keys(editorPatch()).length && !confirm("Discard unsaved brief edits?")) return false;
+  editor = null;
+  $("dialog").close();
+  return true;
+}
+function freezeEditor(locked) {
+  saving = locked;
+  $("dialog").querySelectorAll("button, textarea, input").forEach(el => el.disabled = locked);
+  $("#projects").disabled = locked;
+}
+async function submitSection() {
+  if (saving || loading || !editor || editor.reloadRequired) return;
+  const patch = editorPatch();
+  if (!Object.keys(patch).length) {
+    editor = null;
+    $("dialog").close();
+    return;
+  }
+  const session = editor;
+  const body = JSON.stringify({project: session.project, revision: session.revision, op: "briefPatch", patch});
+  if (new TextEncoder().encode(body).length > 65536) {
+    showEditorStatus("Request exceeds 65,536 bytes. Shorten or split the edit.");
+    return;
+  }
+  freezeEditor(true);
+  showEditorStatus("Saving…");
+  const controller = new AbortController();
+  let timeout;
+  try {
+    const result = await Promise.race([
+      (async () => {
+        const r = await fetch("/save", { method: "POST", headers: {"Content-Type": "application/json"}, body, signal: controller.signal });
+        const record = await r.json();
+        if (!r.ok) throw Error(record.error);
+        return record;
+      })(),
+      new Promise((_, reject) => { timeout = setTimeout(() => { controller.abort(); reject(Error("Save timed out.")); }, 10000); })
+    ]);
+    if (editor !== session || pid !== session.project) return;
+    installProject(result);
+    editor = null;
+    $("dialog").close();
+    notify("Saved to " + p.title);
+  } catch (err) {
+    session.reloadRequired = true;
+    showEditorStatus(err.message + " The server may have saved the change. Copy your draft before reloading the project.");
+    const status = $("#editor-status");
+    if (!status.querySelector("button")) {
+      const reload = document.createElement("button");
+      reload.type = "button";
+      reload.dataset.a = "reload";
+      reload.textContent = "Reload project";
+      status.append(" ", reload);
+    }
+  } finally {
+    clearTimeout(timeout);
+    freezeEditor(false);
+    if (editor?.reloadRequired) $("dialog").querySelector('button.gold').disabled = true;
+  }
 }
 function modal(op) {
   const s = op === "edit" ? current() : null;
@@ -222,11 +526,9 @@ function modal(op) {
     `<label>${label}<textarea name="${name}" rows="5">${esc(value)}</textarea></label>`;
   $("dialog").innerHTML =
     `<form id="${op}"><h2>${{ new: "New project", edit: "Edit shot", add: "New shot", brief: "Edit brief" }[op]}</h2>
- ${op === "new" ? input("title", "Title") + input("project", "Folder ID · lowercase, hyphens allowed") + input("fps", "Frames per second", 24, "number") + input("seconds", "Target seconds", 60, "number") + area("brief", "Brief", "") : op === "brief" ? area("brief", "Brief", p.brief) + area("continuity", "Continuity · one per line", p.continuity.join("\n")) : input("title", "Shot title", s?.title) + input("frames", "Frames at " + p.delivery.fps + " fps", s?.frames || 3 * p.delivery.fps, "number") + area("direction", "Action and camera", s?.direction)}
+ ${op === "new" ? input("title", "Title") + input("project", "Folder ID · lowercase, hyphens allowed") + input("fps", "Frames per second", 24, "number") + input("seconds", "Target seconds", 60, "number") + area("brief", "Brief", "") : input("title", "Shot title", s?.title) + input("frames", "Frames at " + p.delivery.fps + " fps", s?.frames || 3 * p.delivery.fps, "number") + area("direction", "Action and camera", s?.direction)}
  <div class="row spread"><button type="button" data-a="cancel">Cancel</button><button class="gold">Save</button></div></form>`;
-  const originals = op === "brief"
-    ? { brief: p.brief, continuity: p.continuity }
-    : op === "edit" ? { title: s.title, direction: s.direction } : {};
+  const originals = op === "edit" ? { title: s.title, direction: s.direction } : {};
   initialEditor = Object.fromEntries(
     Object.entries(originals).map(([key, original]) => [
       key, { original, displayed: $("dialog").querySelector('[name="' + key + '"]').value },
@@ -237,9 +539,30 @@ function modal(op) {
 document.onclick = async (e) => {
   const a = e.target.closest("[data-a]")?.dataset.a;
   if (!a) return;
-  if (a === "cancel") return $("dialog").close();
-  if (["new", "edit", "add", "brief"].includes(a)) return modal(a);
-  if (a.startsWith("tab")) tab = +a.slice(3);
+  if (saving) return;
+  if (a === "reload") return load(pid);
+  if (loading) return;
+  if (a === "cancel") return discardEditor();
+  if (editor) {
+    if (a === "question-add") addQuestion("", true);
+    else if (a === "question-remove") {
+      const row = e.target.closest(".question-row");
+      editor.questions = editor.questions.filter(q => q.row !== row);
+      row.remove();
+    } else if (!discardEditor()) return;
+    if (a.startsWith("question-")) {
+      if (!editor.reloadRequired) showEditorStatus(Object.keys(editorPatch()).length ? "Unsaved edits" : "");
+      return;
+    }
+  }
+  if (a.startsWith("section-")) return sectionModal(a.slice(8));
+  if (["new", "edit", "add"].includes(a)) return modal(a);
+  if (a === "browse-prev" || a === "browse-next") return browseQuestion(a === "browse-prev" ? -1 : 1);
+  if (a.startsWith("tab")) {
+    const next = +a.slice(3);
+    if (tab === 2 && next !== tab) questionIndex = 0;
+    tab = next;
+  }
   else if (a.startsWith("jump")) return jump(+a.slice(4));
   else if (["prev", "next"].includes(a))
     return jump(
@@ -253,6 +576,8 @@ document.onclick = async (e) => {
 };
 document.onchange = (e) => {
   const v = e.target.value;
+  if (saving) { if (e.target.id === "projects") e.target.value = pid; return; }
+  if (loading && e.target.id !== "projects") return;
   switch (e.target.id) {
     case "projects":
       return load(v);
@@ -274,25 +599,26 @@ document.onchange = (e) => {
 };
 document.onsubmit = async (e) => {
   e.preventDefault();
+  if (saving || loading) return;
+  if (e.target.id === "section-editor") return submitSection();
   const op = e.target.id,
     d = Object.fromEntries(new FormData(e.target));
   try {
     if (op === "new") {
-      await api("/create", d);
+      freezeEditor(true);
+      try {
+        await api("/create", d);
+      } finally {
+        freezeEditor(false);
+      }
       await load(d.project);
     } else if (op === "note")
       await save("note", { ...d, id: mode === "Take" ? tid : null });
-    else if (op === "brief" || op === "edit") {
+    else if (op === "edit") {
       for (const [key, { original, displayed }] of Object.entries(initialEditor)) {
         if (d[key] === displayed) d[key] = original;
       }
-      if (op === "brief") {
-        if (typeof d.continuity === "string")
-          d.continuity = d.continuity.split("\n").map((x) => x.trim()).filter(Boolean);
-        await save("brief", d);
-      } else {
-        await save("plan", { ...d, frames: +d.frames });
-      }
+      await save("plan", { ...d, frames: +d.frames });
     }
     else {
       await save(op === "edit" ? "plan" : "add", { ...d, frames: +d.frames });
@@ -301,6 +627,20 @@ document.onsubmit = async (e) => {
     $("dialog").close();
   } catch (err) {
     alert(err.message);
+  }
+};
+document.oninput = (e) => {
+  if (!editor || saving) return;
+  if (e.target.name === "nextAction") editor.nextActionTouched = true;
+  if (!editor.reloadRequired) showEditorStatus(Object.keys(editorPatch()).length ? "Unsaved edits" : "");
+};
+$("dialog").oncancel = (e) => {
+  if (saving || editor) { e.preventDefault(); discardEditor(); }
+};
+window.onbeforeunload = (e) => {
+  if (saving || (editor && Object.keys(editorPatch()).length)) {
+    e.preventDefault();
+    e.returnValue = "";
   }
 };
 window.onunhandledrejection = (e) => notify(e.reason.message);

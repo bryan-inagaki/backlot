@@ -223,6 +223,16 @@ def change(p, data):
                 "nextAction" not in p or p["nextAction"] == FIRST_ACTION
             ):
                 p["nextAction"] = "Review the shot list and reference coverage."
+    elif op == "briefPatch":
+        patch = data.get("patch")
+        if isinstance(patch, dict) and set(patch) == {"continuity"}:
+            brief_record(p)
+            require(isinstance(patch["continuity"], list)
+                    and all(isinstance(x, str) for x in patch["continuity"]),
+                    "Invalid continuity.")
+            p["continuity"] = patch["continuity"]
+        else:
+            update_brief(p, patch, data.get("revision"))
     elif op == "brief":
         brief_record(p)
         require(
@@ -572,7 +582,15 @@ def public(pid, p):
         return out
 
     brief = brief_record(p)
-    record = walk(p)
+    # Questions are notes, including opaque legacy entries, never media.
+    record = walk({key: value for key, value in p.items() if key != "openQuestions"})
+    questions = brief["openQuestions"]
+    record.update({key: brief[key] for key in TEXT_FIELDS})
+    record["openQuestions"] = [
+        item if isinstance(item, str) else "[Legacy non-text question]"
+        for item in questions
+    ]
+    record["openQuestionsReadOnly"] = any(not isinstance(item, str) for item in questions)
     record["revision"] = brief["revision"]
     return record, files
 
@@ -653,8 +671,8 @@ class Handler(BaseHTTPRequestHandler):
                 "Local requests only.",
             )
             n = int(self.headers["Content-Length"])
-            require(0 < n <= 65536, "Invalid request size.")
-            data = json.loads(self.rfile.read(n))
+            require(0 < n <= LIMIT, "Request exceeds 65,536 bytes or is empty. Shorten or split the edit.")
+            data = json.loads(self.rfile.read(n), object_pairs_hook=unique_keys)
             pid = slug(data["project"])
             if path == "/create":
                 p = fresh(
