@@ -296,6 +296,17 @@ const fields = {};
 let hold = false, finishSave, finishSlow, deadline;
 const status = {textContent:"", querySelector() { return null; }, append() {}};
 const list = {append() {}};
+let failMainRender = false;
+const main = {
+  html: "",
+  set innerHTML(html) {
+    if (failMainRender) {
+      failMainRender = false;
+      throw Error("Render failed");
+    }
+    this.html = html;
+  },
+};
 function makeRow() {
   const control = {focus() {}};
   return {
@@ -306,7 +317,7 @@ function makeRow() {
     remove() {},
   };
 }
-const projectList = [{id:"fast", title:"Fast"}, {id:"slow", title:"Slow"}];
+const projectList = [{id:"fast", title:"Fast"}, {id:"slow", title:"Slow"}, {id:"invalid", title:"Invalid"}, {id:"render-error", title:"Render error"}];
 const dialog = {
   set innerHTML(html) {
     for (const [, name, text] of html.matchAll(/<textarea name="([^"]+)"[^>]*>([\s\S]*?)<\/textarea>/g)) {
@@ -320,7 +331,7 @@ const dialog = {
   querySelectorAll() { return []; },
 };
 const document = {
-  querySelector(selector) { return selector === "dialog" ? dialog : selector === "#editor-status" ? status : selector === "#question-list" ? list : {}; },
+  querySelector(selector) { return selector === "dialog" ? dialog : selector === "#editor-status" ? status : selector === "#question-list" ? list : selector === "main" ? main : {}; },
   createElement(tag) { return tag === "div" ? makeRow() : {dataset:{}}; },
   querySelectorAll() { return []; },
 };
@@ -328,6 +339,8 @@ const context = vm.createContext({
   document, window: {}, project, fields,
   setHold: () => { hold = true; },
   completeSave: () => finishSave(),
+  malformedSave: () => finishSave(null),
+  failRender: () => { failMainRender = true; },
   completeSlow: () => finishSlow(),
   expire: () => deadline(),
   confirm: () => true,
@@ -340,10 +353,12 @@ const context = vm.createContext({
     if (url === "/projects") return {ok: true, json: async () => projectList};
     if (url === "/project/slow") return new Promise(resolve => { finishSlow = () => resolve({ok:true,json:async () => ({...project,title:"Slow"})}); });
     if (url === "/project/fast") return {ok: true, json: async () => ({...project,title:"Fast"})};
+    if (url === "/project/invalid") return {ok: true, json: async () => ({...project,title:"Invalid",shots:null})};
+    if (url === "/project/render-error") return {ok: true, json: async () => ({...project,title:"Render error",shots:[{id:"01",frames:24,takes:[{id:"v1"}],notes:[]}]})};
     if (url === "/save") {
       saves.push(JSON.parse(options.body));
       if (hold) return new Promise(resolve => {
-        finishSave = () => resolve({ok:true,json:async () => ({...project, ...saves.at(-1).patch, revision:project.revision + 1})});
+        finishSave = (record = {...project, ...saves.at(-1).patch, revision:project.revision + 1}) => resolve({ok:true,json:async () => record});
       });
       Object.assign(project, saves.at(-1).patch);
       project.revision++;
@@ -380,6 +395,17 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
       completeSlow();
       await slow;
       if (pid !== "fast" || p.title !== "Fast") throw Error("stale load installed");
+      tab = 2;
+      sectionModal("concept");
+      fields.brief.value = "load draft";
+      const oldProject = p;
+      await load("invalid");
+      if (p !== oldProject || pid !== "fast" || tab !== 2 || !editor || fields.brief.value !== "load draft")
+        throw Error("invalid project load lost previous selection or editor");
+      await load("render-error");
+      if (p !== oldProject || pid !== "fast" || tab !== 2 || !editor || fields.brief.value !== "load draft")
+        throw Error("render failure lost previous selection or editor");
+      discardEditor();
       sectionModal("concept");
       fields.brief.value = "pending";
       setHold();
@@ -417,6 +443,23 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
       const questionSave = document.onsubmit(event);
       completeSave();
       await questionSave;
+      sectionModal("concept");
+      fields.brief.value = "malformed response draft";
+      const beforeMalformed = p;
+      const malformed = document.onsubmit(event);
+      malformedSave();
+      await malformed;
+      if (p !== beforeMalformed || !editor?.reloadRequired || fields.brief.value !== "malformed response draft")
+        throw Error("malformed successful save lost draft or installed invalid response");
+      discardEditor();
+      sectionModal("concept");
+      fields.brief.value = "render failure draft";
+      const renderSave = document.onsubmit(event);
+      failRender();
+      completeSave();
+      await renderSave;
+      if (p !== beforeMalformed || !editor?.reloadRequired || fields.brief.value !== "render failure draft")
+        throw Error("successful save with failed rendering lost draft or old selection");
     })()
   `, context);
   console.log(JSON.stringify(saves));
@@ -429,7 +472,7 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
             timeout=5,
         )
         self.assertEqual(result.returncode, 0, result.stderr.decode())
-        first, second, third, fourth, fifth, sixth = json.loads(result.stdout)
+        first, second, third, fourth, fifth, sixth, seventh, eighth = json.loads(result.stdout)
         self.assertEqual(first["patch"], {"continuity": ["changed"]})
         self.assertEqual(second["patch"], {"brief": "changed concept"})
         self.assertEqual(first["revision"], 0)
@@ -439,6 +482,8 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
         self.assertEqual(fourth["patch"], {"brief": "pending"})
         self.assertEqual(fifth["patch"], {"brief": "recoverable"})
         self.assertEqual(sixth["patch"], {"openQuestions": ["\nfirst\r\nsecond", "new\nmultiline"]})
+        self.assertEqual(seventh["patch"], {"brief": "malformed response draft"})
+        self.assertEqual(eighth["patch"], {"brief": "render failure draft"})
 
     def test_invalid_and_limit(self):
         def run(payload, rev="0"):

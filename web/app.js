@@ -77,6 +77,44 @@ async function api(url, data) {
     clearTimeout(timeout);
   }
 }
+function validateProject(project) {
+  const object = value => value && typeof value === "object" && !Array.isArray(value);
+  const records = value => Array.isArray(value) && value.every(object);
+  const textList = value => Array.isArray(value) && value.every(x => typeof x === "string");
+  if (!object(project) || typeof project.title !== "string" ||
+      !Number.isInteger(project.revision) || project.revision < 0 ||
+      !object(project.delivery) || !Number.isFinite(project.delivery.fps) ||
+      project.delivery.fps <= 0 || !Number.isFinite(project.delivery.targetFrames) ||
+      !records(project.shots) || !records(project.references) ||
+      !records(project.exports) || !object(project.audio) ||
+      !records(project.audio.mixes) || !records(project.audio.stems) ||
+      !textList(project.continuity) || !textList(project.openQuestions) ||
+      !Object.values(sections).every(([, fields]) => Object.keys(fields).every(key =>
+        key === "continuity" || key === "openQuestions" || typeof project[key] === "string")) ||
+      !project.shots.every(s => records(s.takes) && records(s.notes))) {
+    throw Error("Invalid project response. Reload before editing.");
+  }
+}
+function installProject(project, newProject) {
+  validateProject(project);
+  const previous = { p, pid, index, tab, mode, tid, film, mix };
+  try {
+    p = project;
+    if (newProject !== undefined) {
+      pid = newProject;
+      tab = 0;
+      film = p.selectedExport || p.exports[0]?.id;
+      mix = p.audio.selectedMix || "";
+      jump(pid === "summit-point" && p.shots.length >= 15 ? 14 : 0);
+    } else {
+      render();
+    }
+  } catch (err) {
+    ({ p, pid, index, tab, mode, tid, film, mix } = previous);
+    if (p) render();
+    throw err;
+  }
+}
 async function save(op, fields = {}) {
   if (saving || loading) return;
   const project = pid;
@@ -91,8 +129,7 @@ async function save(op, fields = {}) {
       ...fields,
     });
     if (project !== pid) return;
-    p = updated;
-    render();
+    installProject(updated);
     notify("Saved to " + p.title);
   } finally {
     freezeEditor(false);
@@ -113,23 +150,21 @@ async function load(id) {
     const next = id || list[0]?.id;
     const project = next ? await api("/project/" + encodeURIComponent(next)) : null;
     if (sequence !== loadSequence) return;
+    const projectOptions = options(list, next, (x) => x.title);
+    if (next) {
+      installProject(project, next);
+    } else {
+      pid = next;
+      p = null;
+      $("nav").innerHTML = "";
+      $("main").innerHTML =
+        "<h1>Plan your first film</h1>" + btn("new", "New project", "gold");
+    }
+    $("#projects").innerHTML = projectOptions;
     if (editor) {
       editor = null;
       $("dialog").close();
     }
-    pid = next;
-    p = project;
-    $("#projects").innerHTML = options(list, pid, (x) => x.title);
-    if (!pid) {
-      $("nav").innerHTML = "";
-      $("main").innerHTML =
-        "<h1>Plan your first film</h1>" + btn("new", "New project", "gold");
-      return;
-    }
-    tab = 0;
-    film = p.selectedExport || p.exports[0]?.id;
-    mix = p.audio.selectedMix || "";
-    jump(pid === "summit-point" && p.shots.length >= 15 ? 14 : 0);
   } catch (err) {
     if (sequence !== loadSequence) return;
     if (p) {
@@ -154,18 +189,20 @@ function jump(n) {
   render();
 }
 function render() {
-  document.querySelectorAll("video,audio").forEach((el) => el.pause());
-  document.title = p.title + " · Backlot";
-  $("nav").innerHTML = ["Shots", "Film & sound", "Brief"]
+  const navigation = ["Shots", "Film & sound", "Brief"]
     .map((x, i) => btn("tab" + i, x, i === tab ? "active" : ""))
     .join("");
   const total =
     p.shots.reduce((a, s) => a + s.frames, 0) +
     Object.values(p.bumpers || {}).reduce((a, b) => a + b, 0);
   const count = p.shots.filter((s) => s.selected).length;
-  $("main").innerHTML =
+  const content =
     `<div class="row spread intro"><h1>${esc(p.title)}</h1><div class="stats">${count} / ${p.shots.length} selected　 ·　 ${p.delivery.fps} fps　 ·　 ${clock(total)} ${total === p.delivery.targetFrames ? "" : " / " + clock(p.delivery.targetFrames)}</div></div>` +
     [shots, screening, brief][tab]();
+  document.querySelectorAll("video,audio").forEach((el) => el.pause());
+  document.title = p.title + " · Backlot";
+  $("nav").innerHTML = navigation;
+  $("main").innerHTML = content;
   if (tab === 1) sync();
 }
 function shots() {
@@ -398,10 +435,9 @@ async function submitSection() {
       new Promise((_, reject) => { timeout = setTimeout(() => { controller.abort(); reject(Error("Save timed out.")); }, 10000); })
     ]);
     if (editor !== session || pid !== session.project) return;
-    p = result;
+    installProject(result);
     editor = null;
     $("dialog").close();
-    render();
     notify("Saved to " + p.title);
   } catch (err) {
     session.reloadRequired = true;
