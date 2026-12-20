@@ -275,7 +275,8 @@ def shot(uid, title, frames, direction):
 def change(p, data):
     expect_revision(p, data.get("revision"))
     op = data["op"]
-    require(not {"briefReview", "reviewWarning", "submission", "approvals"} & data.keys(),
+    require(not {"briefReview", "reviewWarning", "submission", "approvals"} & data.keys()
+            and (op == "review" or "status" not in data),
             "Review metadata is protected.")
     if op == "briefReview":
         require(set(data) == {"project", "revision", "op", "action"}, "Invalid review action payload.")
@@ -746,7 +747,7 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(n), object_pairs_hook=unique_keys)
             pid = slug(data["project"])
             if path == "/create":
-                require(not {"briefReview", "reviewWarning", "submission", "approvals"} & data.keys(),
+                require(not {"briefReview", "reviewWarning", "submission", "approvals", "status"} & data.keys(),
                         "Review metadata is protected.")
                 p = fresh(
                     data["title"],

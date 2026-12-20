@@ -104,11 +104,12 @@ function validateProject(project) {
 }
 function installProject(project, newProject) {
   validateProject(project);
-  const previous = { p, pid, index, tab, mode, tid, film, mix, questionIndex };
+  const previous = { p, pid, index, tab, mode, tid, film, mix, questionIndex, reviewReloadRequired };
   try {
     p = project;
     questionIndex = 0;
     if (newProject !== undefined) {
+      reviewReloadRequired = false;
       pid = newProject;
       if (newProject !== previous.pid) tab = p.shots.length ? 0 : 2;
       film = p.selectedExport || p.exports[0]?.id;
@@ -118,7 +119,7 @@ function installProject(project, newProject) {
       render();
     }
   } catch (err) {
-    ({ p, pid, index, tab, mode, tid, film, mix, questionIndex } = previous);
+    ({ p, pid, index, tab, mode, tid, film, mix, questionIndex, reviewReloadRequired } = previous);
     if (p) render();
     throw err;
   }
@@ -144,17 +145,12 @@ async function save(op, fields = {}) {
   }
 }
 async function load(id) {
-  if (reviewReloadRequired && id && id !== pid) {
-    $("#projects").value = pid;
-    notify("Reload the current project before switching.");
-    return;
-  }
   if (saving || (editor && Object.keys(editorPatch()).length
       && !confirm("Discard unsaved brief edits if the project reload succeeds?"))) {
     $("#projects").value = pid;
     return;
   }
-  if (reviewReloadRequired) id = pid;
+  if (reviewReloadRequired && !id) id = pid;
   const sequence = ++loadSequence;
   loading = true;
   $("main").inert = $("nav").inert = true;
@@ -174,10 +170,6 @@ async function load(id) {
       $("nav").innerHTML = "";
       $("main").innerHTML =
         "<h1>Plan your first film</h1>" + btn("new", "New project", "gold");
-    }
-    if (reviewReloadRequired && p) {
-      reviewReloadRequired = false;
-      render();
     }
     if (reviewSession) $("dialog").close();
     reviewSession = null;

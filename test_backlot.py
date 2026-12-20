@@ -127,6 +127,26 @@ class Brief(unittest.TestCase):
         self.assertEqual(state()["status"], "draft")
         self.assertEqual(len(state()["approvals"]), 2)
 
+    def test_cli_creative_edits_reopen_review(self):
+        for start in ("inReview", "approved"):
+            with self.subTest(start=start):
+                b.store("test", b.fresh("Test", " Original "))
+                self.assertEqual(self.cli("brief", "submit", "test", "--revision", "0").returncode, 0)
+                revision = 1
+                if start == "approved":
+                    self.assertEqual(self.cli("brief", "approve", "test", "--revision", "1").returncode, 0)
+                    revision = 2
+                read = lambda: json.loads(self.cli("brief", "show", "test").stdout)
+                approvals = read()["briefReview"]["approvals"]
+                self.assertEqual(read()["briefReview"]["status"], start)
+                self.assertEqual(self.update(revision, {"brief": "Original"}).returncode, 0)
+                record = read()
+                self.assertEqual(record["briefReview"], {
+                    "status": "draft", "submission": None, "approvals": approvals})
+                self.assertIsNone(record["reviewWarning"])
+                self.assertEqual(self.update(revision + 1, {"brief": " Original "}).returncode, 0)
+                self.assertEqual(read()["briefReview"]["status"], "draft")
+
     def test_malformed_and_mismatched_review(self):
         original = b.load("test")
         copy = b.creative_copy(original)
@@ -361,6 +381,11 @@ class Brief(unittest.TestCase):
         def decide(revision, action, **extra):
             return request("/save", json.dumps(dict(
                 project="test", revision=revision, op="briefReview", action=action, **extra)))
+        for payload in (dict(op="briefPatch", patch={"intent": "forged"}),
+                        dict(op="brief", brief="forged", continuity=[])):
+            self.assertEqual(request("/save", json.dumps(dict(
+                project="test", revision=5, status="approved", **payload)))[0], 400)
+        self.assertEqual(b.load("test")["revision"], 5)
         self.assertEqual(decide(5, "approve")[0], 400)
         self.assertEqual(decide(5, "request-changes")[0], 400)
         self.assertEqual(decide(5, "submit")[0], 200)
@@ -608,11 +633,13 @@ const document = {
 };
 const context = vm.createContext({
   document, window: {}, records, whitespaceCases, AbortController, TextEncoder,
-  writes, revert: () => { server = records[2]; },
+  writes, breakReload: () => { server = {...records[0], briefReview: null}; },
+  revert: () => { server = records[2]; },
   expire: () => deadline(), finish: () => complete({ok:true,json:async () => records[1]}),
   fetch: async (url, options) => {
-    if (url === "/projects") return {ok: true, json: async () => [{id:"test",title:"Test"}]};
+    if (url === "/projects") return {ok: true, json: async () => [{id:"test",title:"Test"}, {id:"other",title:"Other"}]};
     if (url === "/project/test") return {ok: true, json: async () => server};
+    if (url === "/project/other") return {ok: true, json: async () => ({...records[2], title:"Other"})};
     if (url === "/save") {
       writes.push(JSON.parse(options.body));
       return new Promise(resolve => { complete = resolve; });
@@ -663,12 +690,17 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
       await save("note", {note:"blocked"});
       await document.onsubmit({preventDefault(){}, target:{id:"new"}});
       assert(writes.length === 1 && !$("dialog").open, "uncertain result allows mutation");
+      breakReload();
+      await load("test");
+      assert(pid === "test" && reviewReloadRequired, "failed reload cleared mutation lockout");
       await load("other");
-      assert(pid === "test" && reviewReloadRequired, "switch bypassed pending reload");
-      await click("tab2");
+      assert(pid === "other" && !reviewReloadRequired && p.title === "Other",
+        "unrecoverable reload prevented healthy project access");
       finish();
       await Promise.resolve();
-      assert(p.revision === 1, "delayed reply installed");
+      assert(pid === "other" && p.title === "Other", "delayed reply installed on healthy project");
+      await load("test");
+      assert(pid === "other" && !reviewReloadRequired, "malformed project displaced healthy project");
       revert();
       await load("test");
       assert(!reviewReloadRequired && p.revision === 3 && $("main").innerHTML.includes("Approval 1") &&
