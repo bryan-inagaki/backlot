@@ -35,3 +35,22 @@ When asked to save, submit a UTF-8 JSON object with only the supplied or agreed 
 ## Local review desk
 
 Use the [Backlot commands](../../../README.md) to link existing references, storyboards, previs, stems, mixes and exports. Register each existing take with `python3 backlot.py attach <slug> <shot> <take> <path>`. Run `python3 backlot.py check <slug>` before handoff. Use the revision-checked brief commands for creative edits and preserve the manifest structure. Refresh the dashboard after external changes.
+
+### Review saved creative direction
+
+On resume read `brief show`, including its review status, warning and latest
+approval number. Distinguish the working creative brief from approved direction.
+When asked to compare, use `brief inspect <slug> <number>` for the numbered
+approval and compare all creative fields, including cleared text. Use
+`brief approvals <slug>` to list the saved numbered versions.
+
+Use `brief submit <slug> --revision N` only for an explicit request to submit
+saved direction. Before approving, read `brief show` and present the full
+submitted creative copy verbatim, preserving line breaks and including all
+fields. Wait for the filmmaker's explicit approval of that exact submitted
+version. Use `brief approve <slug> --revision N` only for that decision, or
+`brief request-changes <slug> --revision N` for an explicit request to reopen it.
+If the revision changes between inspection and decision, show the refreshed
+state and ask again. Never infer approval from saved text, editing or a general
+instruction to continue. On uncertainty reread before proceeding. Creative
+approval grants no upload, generation, render, spending or retry permission.

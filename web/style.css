@@ -540,3 +540,49 @@ button:disabled, textarea:disabled, select:disabled {
   opacity: .65;
   cursor: default;
 }
+
+.brief-review {
+  margin: 6px 0 12px;
+}
+.review-buttons {
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.review-status {
+  color: var(--gold);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 5px 9px;
+  font-size: 0.85rem;
+}
+.brief-review p {
+  margin: 4px 0;
+  font-size: 0.85rem;
+}
+.approval-history {
+  margin: 14px 0;
+}
+.approval-history details {
+  margin: 12px 0;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+.review-field {
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  padding: 12px 0;
+}
+.review-field h3 { margin: 0; }
+.review-field p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 5px 0;
+}
+dialog:has(.review-inspection) {
+  width: min(700px, 95%);
+  max-height: 88vh;
+  overflow-y: auto;
+}

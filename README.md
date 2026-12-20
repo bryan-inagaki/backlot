@@ -135,3 +135,31 @@ These examples use the revisions produced by the preceding commands. For
 existing projects always reread the saved brief and reconcile conflicting
 changes before submitting a new revision. A saved draft records creative
 direction without production approval.
+
+## Review a saved creative brief
+
+The Brief tab shows Draft, In Review or Approved. Submit saved creative text for
+review, then inspect the complete submitted version before choosing **Approve this
+brief**. Open questions can remain unanswered. **Request changes** returns the
+brief to Draft. Creative edits reopen review, while editing working notes keeps the
+current review state. Expand **Approval history** to read and compare each
+numbered approved version with the current direction.
+
+These local commands work with the same saved review record as the studio.
+Use the current revision shown by each read, and read again after each decision.
+
+```sh
+python3 backlot.py brief show night-drive
+python3 backlot.py brief submit night-drive --revision 2
+python3 backlot.py brief show night-drive
+python3 backlot.py brief approve night-drive --revision 3
+python3 backlot.py brief approvals night-drive
+python3 backlot.py brief inspect night-drive 1
+```
+
+For a separate review cycle, submit again from Draft, then use
+`python3 backlot.py brief request-changes night-drive --revision N` with the
+current In Review revision. If the revision has changed or the result is
+uncertain, reread before taking any further decision. Approval applies only to
+creative direction and grants no permission for generation, uploads, rendering,
+spending or retries.

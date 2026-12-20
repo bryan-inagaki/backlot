@@ -81,6 +81,103 @@ class Brief(unittest.TestCase):
         return self.cli("brief", "update", "test", "--revision", str(n),
                         payload=json.dumps(patch, ensure_ascii=False).encode())
 
+    def test_brief_review_lifecycle(self):
+        def cli(action, revision):
+            return self.cli("brief", action, "test", "--revision", str(revision))
+        def studio(revision, action, **extra):
+            return b.mutate("test", lambda p: b.change(p, dict(
+                project="test", op="briefReview", revision=revision, action=action, **extra)))
+        def state():
+            return b.brief_record(b.load("test"))["briefReview"]
+        self.assertEqual(state()["status"], "draft")
+        self.assertNotEqual(cli("approve", 0).returncode, 0)
+        self.assertNotEqual(cli("request-changes", 0).returncode, 0)
+        with self.assertRaises(ValueError):
+            studio(0, "approve")
+        self.assertEqual(cli("submit", 0).returncode, 0)
+        pending = state()["submission"]
+        self.assertEqual(set(pending), set(b.CREATIVE_FIELDS))
+        self.assertEqual(pending["brief"], "  概念\r\n")
+        self.assertEqual(pending["intent"], "")
+        self.assertNotEqual(cli("submit", 1).returncode, 0)
+        with self.assertRaises(ValueError):
+            studio(1, "approve", approvals=[])
+        with self.assertRaises(ValueError):
+            studio(0, "approve")
+        studio(1, "approve")
+        self.assertEqual(state()["approvals"], [{"number": 1, "revision": 2, "creative": pending}])
+        self.assertNotEqual(cli("approve", 2).returncode, 0)
+        self.assertEqual(self.update(2, {"brief": pending["brief"], "nextAction": "note"}).returncode, 0)
+        self.assertEqual(state()["status"], "approved")
+        b.mutate("test", lambda p: b.change(p, dict(op="briefPatch", revision=3, patch={"intent": "new"})))
+        self.assertEqual(state()["status"], "draft")
+        studio(4, "submit")
+        self.assertEqual(cli("request-changes", 5).returncode, 0)
+        b.mutate("test", lambda p: b.change(p, dict(op="briefPatch", revision=6, patch={"intent": ""})))
+        self.assertEqual(state()["status"], "draft")
+        studio(7, "submit")
+        self.assertEqual(cli("approve", 8).returncode, 0)
+        self.assertEqual([a["revision"] for a in state()["approvals"]], [2, 9])
+        for n in (1, 2):
+            result = self.cli("brief", "inspect", "test", str(n))
+            self.assertEqual(json.loads(result.stdout)["creative"], pending)
+        self.assertEqual(json.loads(self.cli("brief", "approvals", "test").stdout),
+                         [{"number": 1, "revision": 2}, {"number": 2, "revision": 9}])
+        b.mutate("test", lambda p: b.change(p, dict(op="brief", revision=9, brief="changed", continuity=[])))
+        self.assertEqual(state()["status"], "draft")
+        self.assertEqual(len(state()["approvals"]), 2)
+
+    def test_cli_creative_edits_reopen_review(self):
+        for start in ("inReview", "approved"):
+            with self.subTest(start=start):
+                b.store("test", b.fresh("Test", " Original "))
+                self.assertEqual(self.cli("brief", "submit", "test", "--revision", "0").returncode, 0)
+                revision = 1
+                if start == "approved":
+                    self.assertEqual(self.cli("brief", "approve", "test", "--revision", "1").returncode, 0)
+                    revision = 2
+                read = lambda: json.loads(self.cli("brief", "show", "test").stdout)
+                approvals = read()["briefReview"]["approvals"]
+                self.assertEqual(read()["briefReview"]["status"], start)
+                self.assertEqual(self.update(revision, {"brief": "Original"}).returncode, 0)
+                record = read()
+                self.assertEqual(record["briefReview"], {
+                    "status": "draft", "submission": None, "approvals": approvals})
+                self.assertIsNone(record["reviewWarning"])
+                self.assertEqual(self.update(revision + 1, {"brief": " Original "}).returncode, 0)
+                self.assertEqual(read()["briefReview"]["status"], "draft")
+
+    def test_malformed_and_mismatched_review(self):
+        original = b.load("test")
+        copy = b.creative_copy(original)
+        cases = [None, {}, {"status": "nonsense", "submission": None, "approvals": []},
+                 {"status": "approved", "submission": None, "approvals": []},
+                 {"status": "draft", "submission": copy, "approvals": []},
+                 {"status": "inReview", "submission": {"brief": "partial"}, "approvals": []},
+                 {"status": "inReview", "submission": dict.fromkeys(copy, " "), "approvals": []},
+                 {"status": "draft", "submission": None, "approvals": [
+                     {"number": 1, "revision": 0, "creative": copy}]},
+                 {"status": "draft", "submission": None, "approvals": [
+                     {"number": 1, "revision": 1, "creative": dict(copy, path="/hidden/file.mp4")}]}]
+        for malformed in cases:
+            with self.subTest(malformed=malformed):
+                b.store("test", dict(original, briefReview=malformed))
+                before = (self.root / "test/project.json").read_bytes()
+                with self.assertRaisesRegex(ValueError, "Restore"):
+                    b.public("test", b.load("test"))
+                self.assertNotEqual(self.update(0, {"brief": "new"}).returncode, 0)
+                self.assertEqual((self.root / "test/project.json").read_bytes(), before)
+        b.store("test", dict(original, brief="offline", briefReview={
+            "status": "inReview", "submission": copy, "approvals": []}))
+        record = b.brief_record(b.load("test"))
+        self.assertEqual(record["briefReview"]["status"], "draft")
+        self.assertTrue(record["reviewWarning"])
+        self.assertTrue(b.load("test")["briefReview"]["submission"])
+        self.assertNotEqual(self.cli("brief", "approve", "test", "--revision", "0").returncode, 0)
+        self.assertEqual(self.update(0, {"nextAction": "note"}).returncode, 0)
+        self.assertIsNone(b.brief_record(b.load("test"))["reviewWarning"])
+        self.assertEqual(b.load("test")["briefReview"]["status"], "draft")
+
     def test_cli_round_trip(self):
         result = self.update(0, {"intent": "  café\r\n", "openQuestions": ["one\ntwo"]})
         self.assertEqual(json.loads(result.stdout), {"revision": 1})
@@ -223,16 +320,16 @@ class Brief(unittest.TestCase):
         self.assertTrue(record["openQuestionsReadOnly"])
         self.assertEqual(b.public("test", b.load("test"))[1], {})
         self.assertEqual(save(0, {"openQuestions": []})[0], 400)
-        patch = {key: "  literal <img> 🌊\r\n" for key in b.TEXT_FIELDS}
-        patch["nextAction"] = b.FIRST_ACTION
-        code, record = save(0, patch)
+        creative_patch = {key: "  literal <img> 🌊\r\n" for key in b.TEXT_FIELDS}
+        creative_patch["nextAction"] = b.FIRST_ACTION
+        code, record = save(0, creative_patch)
         self.assertEqual(code, 200)
         self.assertEqual(b.load("test")["openQuestions"], legacy)
         self.assertEqual(record["continuity"], project["continuity"])
         cli = json.loads(self.cli("brief", "show", "test").stdout)
-        for key in patch:
+        for key in creative_patch:
             self.assertEqual(cli[key], record[key])
-            self.assertEqual(record[key], patch[key])
+            self.assertEqual(record[key], creative_patch[key])
         self.assertEqual(save(0, {"intent": "stale"})[0], 400)
         self.assertEqual(save(1, {"brief": "🌊" * 16384})[0], 400)
         self.assertEqual(save(1, {"intent": "", "brief": ""})[0], 200)
@@ -281,9 +378,34 @@ class Brief(unittest.TestCase):
             self.assertEqual(saved[key], populated[key])
         self.assertEqual(save(4, {"openQuestions": []})[0], 200)
         self.assertEqual(json.loads(self.cli("brief", "show", "test").stdout)["openQuestions"], [])
+        def decide(revision, action, **extra):
+            return request("/save", json.dumps(dict(
+                project="test", revision=revision, op="briefReview", action=action, **extra)))
+        for payload in (dict(op="briefPatch", patch={"intent": "forged"}),
+                        dict(op="brief", brief="forged", continuity=[])):
+            self.assertEqual(request("/save", json.dumps(dict(
+                project="test", revision=5, status="approved", **payload)))[0], 400)
+        self.assertEqual(b.load("test")["revision"], 5)
+        self.assertEqual(decide(5, "approve")[0], 400)
+        self.assertEqual(decide(5, "request-changes")[0], 400)
+        self.assertEqual(decide(5, "submit")[0], 200)
+        self.assertEqual(decide(6, "submit")[0], 400)
+        self.assertEqual(decide(6, "approve", submission={})[0], 400)
+        with patch.object(b.os, "replace", side_effect=OSError("write failure")):
+            self.assertEqual(decide(6, "approve")[0], 500)
+        self.assertEqual(request("/project/test")[1]["briefReview"]["status"], "inReview")
+        code, result = decide(6, "approve")
+        self.assertEqual(code, 200)
+        self.assertEqual(result["briefReview"]["approvals"][0]["revision"], 7)
+        self.assertEqual(decide(7, "approve")[0], 400)
+        self.assertEqual(save(7, {"nextAction": "working note"})[1]["briefReview"]["status"], "approved")
+        self.assertEqual(save(8, {"intent": "changed"})[1]["briefReview"]["status"], "draft")
+        self.assertEqual(decide(9, "submit")[0], 200)
+        self.assertEqual(decide(10, "request-changes")[1]["briefReview"]["status"], "draft")
+        self.assertEqual(b.load("test")["shots"], populated["shots"])
 
     def test_studio_brief_editor_preserves_untouched_controls(self):
-        project = b.load("test")
+        project = b.public("test", b.load("test"))[0]
         project["brief"] = "\nOriginal concept\r\n  with space"
         project["continuity"] = ["\nFirst\r\nsecond", "  padded  ", "", "last"]
         project["openQuestions"] = ["\nfirst\r\nsecond", "remove me"]
@@ -485,8 +607,139 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
         self.assertEqual(seventh["patch"], {"brief": "malformed response draft"})
         self.assertEqual(eighth["patch"], {"brief": "render failure draft"})
 
-    def test_studio_brief_reading_and_local_navigation(self):
+    def test_studio_review_inspection_and_uncertain_response(self):
         project = b.load("test")
+        project["brief"] = "<literal>\n" + "Long " * 500 + "FULL END"
+        project["intent"] = "Original intent"
+        b.store("test", project)
+        pending = b.mutate("test", lambda p: b.review_brief(p, "submit", 0))
+        approved = b.mutate("test", lambda p: b.review_brief(p, "approve", 1))
+        edited = b.mutate("test", lambda p: b.update_brief(p, {"intent": ""}, 2))
+        records = [b.public("test", p)[0] for p in (pending, approved, edited)]
+        script = r"""
+const fs = require("node:fs"), vm = require("node:vm");
+const {records, whitespaceCases} = JSON.parse(fs.readFileSync(0, "utf8"));
+let server = records[0], deadline, writes = [], reads = [], complete;
+const nodes = new Map(), dialog = {
+  open: false, showModal() { this.open = true; }, close() { this.open = false; },
+  querySelectorAll() { return []; },
+};
+const document = {
+  querySelector(key) {
+    if (key === "dialog") return dialog;
+    if (!nodes.has(key)) nodes.set(key, {});
+    return nodes.get(key);
+  }, querySelectorAll() { return []; },
+};
+const context = vm.createContext({
+  document, window: {}, records, whitespaceCases, AbortController, TextEncoder,
+  writes, reads, breakReload: () => { server = {...records[0], briefReview: null}; },
+  revert: () => { server = records[2]; },
+  expire: () => deadline(), finish: () => complete({ok:true,json:async () => records[1]}),
+  fetch: async (url, options) => {
+    if (url === "/projects") return {ok: true, json: async () => [{id:"test",title:"Test"}, {id:"other",title:"Other"}]};
+    if (url === "/project/test") {
+      reads.push(url);
+      return {ok: true, json: async () => server};
+    }
+    if (url === "/project/missing") {
+      reads.push(url);
+      return {ok: false, json: async () => ({error:"Missing project"})};
+    }
+    if (url === "/project/other") {
+      reads.push(url);
+      return {ok: true, json: async () => ({...records[2], title:"Other"})};
+    }
+    if (url === "/save") {
+      writes.push(JSON.parse(options.body));
+      return new Promise(resolve => { complete = resolve; });
+    }
+  },
+  setTimeout(callback, ms) { if (ms === 10000) deadline = callback; },
+  clearTimeout() {},
+});
+vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
+(async () => {
+  await new Promise(resolve => setImmediate(resolve));
+  await vm.runInContext(`
+    (async () => {
+      const assert = (condition, message) => { if (!condition) throw Error(message); };
+      const click = a => document.onclick({target:{closest:() => ({dataset:{a}})}});
+      assert($("main").innerHTML.includes("In Review"), "missing status");
+      for (const [text, expected] of whitespaceCases) {
+        const creative = Object.fromEntries(creativeKeys.map(key => [key, key === "brief" ? text : ""]));
+        assert(hasCreative(creative) === expected, "different nonblank semantics for " + JSON.stringify(text));
+        const submitted = {...records[0], ...creative,
+          briefReview: {...records[0].briefReview, submission: creative}};
+        let valid = true;
+        try { validateReview(submitted); } catch (_) { valid = false; }
+        assert(valid === expected, "different submitted copy validation");
+      }
+      await click("brief-review-inspect");
+      assert($("dialog").open && $("dialog").innerHTML.includes("FULL END") &&
+        $("dialog").innerHTML.includes("&lt;literal&gt;"), "inspection omitted literal full text");
+      await click("cancel");
+      await click("brief-review-approve");
+      assert(!$("dialog").open && writes.length === 0, "cancel did not clear confirmation");
+      await click("brief-review-inspect");
+      const pending = click("brief-review-approve");
+      await click("brief-review-approve");
+      await click("cancel");
+      assert(writes.length === 1 && $("dialog").open, "pending review permits duplicate or dismissal");
+      expire();
+      await pending;
+      assert(reviewReloadRequired && !saving && p.revision === 1, "uncertain result not blocked");
+      await click("brief-review-inspect");
+      assert(writes.length === 1 && !$("dialog").open, "uncertain result allows another decision");
+      await click("section-concept");
+      await click("new");
+      assert(!$("dialog").open && !editor, "uncertain result allows editing");
+      await click("tab0");
+      assert($("main").innerHTML.includes("Reload the project before making changes"), "warning lost outside Brief");
+      await click("add");
+      await save("note", {note:"blocked"});
+      await document.onsubmit({preventDefault(){}, target:{id:"new"}});
+      assert(writes.length === 1 && !$("dialog").open, "uncertain result allows mutation");
+      breakReload();
+      reads.length = 0;
+      await load("missing");
+      assert(reads.join(",") === "/project/test,/project/missing",
+        "immediate switch did not first attempt recovery");
+      assert(pid === "test" && reviewReloadRequired, "failed switch cleared mutation lockout");
+      await load("test");
+      assert(pid === "test" && reviewReloadRequired, "failed reload cleared mutation lockout");
+      reads.length = 0;
+      await load("other");
+      assert(reads.join(",") === "/project/test,/project/other",
+        "switch did not reread the uncertain project before loading another");
+      assert(pid === "other" && !reviewReloadRequired && p.title === "Other",
+        "unrecoverable reload prevented healthy project access");
+      finish();
+      await Promise.resolve();
+      assert(pid === "other" && p.title === "Other", "delayed reply installed on healthy project");
+      await load("test");
+      assert(pid === "other" && !reviewReloadRequired, "malformed project displaced healthy project");
+      revert();
+      await load("test");
+      assert(!reviewReloadRequired && p.revision === 3 && $("main").innerHTML.includes("Approval 1") &&
+        $("main").innerHTML.includes("Latest") && $("main").innerHTML.includes("Cleared") &&
+        $("main").innerHTML.includes("Original intent"), "history comparison or reload");
+    })()
+  `, context);
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+        result = subprocess.run(
+            ["node", "-e", script, str(b.ROOT / "web/app.js")],
+            input=json.dumps({
+                "records": records,
+                "whitespaceCases": [(value, b.nonblank({"brief": value})) for value in
+                                    ("", "\ufeff", "\u0085", "\u001c\u001d\u001e\u001f",
+                                     "\u2000\u3000", " \r\n", "\u200b", "\u0085text", "𐐀")],
+            }).encode(), capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+
+    def test_studio_brief_reading_and_local_navigation(self):
+        project = b.public("test", b.load("test"))[0]
         script = r"""
 const fs = require("node:fs"), vm = require("node:vm");
 const project = JSON.parse(fs.readFileSync(0, "utf8"));
@@ -642,6 +895,31 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
         self.assertEqual(sum(p.returncode == 0 for p in processes), 1)
         winner = next(i for i, p in enumerate(processes) if p.returncode == 0)
         self.assertEqual(b.load("test")["brief"], str(winner))
+
+    def test_competing_approval_processes(self):
+        self.assertEqual(self.cli("brief", "submit", "test", "--revision", "0").returncode, 0)
+        script = ("import backlot as b; from pathlib import Path; import sys; "
+                  "b.PROJECTS=Path(sys.argv.pop(1)); print('ready', flush=True); "
+                  "sys.stdin.readline(); sys.exit(b.main())")
+        args = [sys.executable, "-c", script, str(self.root), "brief", "approve",
+                "test", "--revision", "1"]
+        processes = [subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE) for _ in range(2)]
+        for process in processes:
+            self.assertEqual(process.stdout.readline(), b"ready\n")
+        for process in processes:
+            process.stdin.write(b"start\n")
+            process.stdin.close()
+        for process in processes:
+            process.wait(timeout=5)
+            process.stdout.close()
+            process.stderr.close()
+        self.assertEqual(sum(process.returncode == 0 for process in processes), 1)
+        saved = b.load("test")
+        self.assertEqual(saved["revision"], 2)
+        self.assertEqual(saved["briefReview"]["status"], "approved")
+        self.assertEqual(saved["briefReview"]["approvals"],
+                         [{"number": 1, "revision": 2, "creative": b.creative_copy(saved)}])
 
     def test_attach_race(self):
         b.mutate("test", lambda p: p["shots"].append(b.shot("01", "A", 24, "")))
