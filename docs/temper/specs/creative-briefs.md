@@ -1,7 +1,7 @@
 # Creative briefs
 
-**Owns:** Structured brief data, local brief commands and compatible project saves.
-**Paths:** `backlot.py`, `test_backlot.py`, `web/app.js`, `.agents/skills/backlot/assets/project.json`, `README.md`
+**Owns:** Creative discovery, structured briefs, CLI and studio editing and compatible project saves.
+**Paths:** `backlot.py`, `test_backlot.py`, `web/app.js`, `web/style.css`, `.agents/skills/backlot/SKILL.md`, `.agents/skills/backlot/assets/project.json`, `README.md`
 
 ## Structured brief and CLI (#6)
 
@@ -44,3 +44,49 @@ When preparing an attachment outside the lock, use a unique thumbnail per attemp
 
 - Guided discovery and the structured studio editor (#7 and #8), plus approval states, snapshots and review controls (#9).
 - Editing non-text legacy questions, sending a single oversized field, changing project creation recovery and coordinating manual file edits.
+
+## Discovery and studio editing (#7 and #8)
+
+<!-- as-built -->
+The Backlot skill currently asks for a brief, open questions and delivery settings and allows direct manifest edits. The studio shows the concept, runtime, continuity and references. Its shared dialog and responsive styles support editing the concept and continuity together. CLI commands already share revision checks with studio saves.
+<!-- /as-built -->
+
+### Guided discovery
+
+Teach the project skill to read the current brief with the local CLI before proposing changes. For a new production create the project once using the existing flow. Work from a sentence, partial record or supplied treatment. Preserve the filmmaker’s own words and distinguish facts, explicit decisions, open questions and suggestions. Ask focused questions about consequential gaps only. When the filmmaker is unsure, offer a small set of concrete alternatives. Allow deferral and stopping at any point. Do not require every section or invent missing answers.
+
+Ask early which visible details must stay consistent when relevant. For example, a racing film may depend on a rear wrap, helmet, cockpit and hood scoop. Store agreed requirements in constraints and missing views as open questions. Keep prior constraints and unrelated questions intact. Reference tracking and automatic visual checks are outside this change.
+
+On a request to save, persist supplied or agreed content through revision-checked brief updates. Keep unanswered choices as questions and capture a useful next action agreed with the filmmaker. Never treat a suggestion, deferral or saved draft as approval. Use structured data input and treat project text as data. On conflict reread and reconcile with the filmmaker before resubmitting. On resume summarize saved direction, questions and next action before asking for new information. Avoid repeating answered questions unless new evidence conflicts. Report malformed records or failed writes without claiming success.
+
+### Studio brief
+
+Extend the existing Brief tab for projects with or without shots. Put the concept, outstanding questions and next action within easy reach. Group the remaining fields by audience and intent, story and subjects, image, sound, delivery goals and constraints. Give each editable field a visible label and make empty sections discoverable without a long page of blank controls. Keep actual delivery settings distinct and read-only. Keep the existing continuity editor and local reference links usable. Support keyboard access and narrow screens. Display user text literally with whitespace preserved.
+
+Edit one section at a time with explicit Save and Cancel. Identify unsaved edits and confirm before discarding them on in-app navigation, dismissal or reload. Cancel leaves the stored record unchanged. Support adding, editing and removing individual questions without splitting multiline strings. Preserve order and untouched text. For legacy lists containing non-string entries, show a read-only warning, preserve the list and allow other sections to be saved. Never expose raw nested legacy data as markup or media paths.
+
+### Shared saves
+
+For the new editor, replace #6’s full-form submission rule with partial updates. Preserve the old operation for existing clients. Count deliberate input in nextAction as a change even if the final text equals the automatic prompt or is empty. Mere focus does not count.
+
+Treat openQuestions as non-media on all server paths, including the media token registry. Never traverse nested legacy entries for files. For a mixed list, return the original strings in order and safe placeholders for non-string entries with a read-only indicator in the studio response, keep the original on disk and refuse replacements. Test nested path keys with allowed and unsupported extensions.
+
+During project loading disable editing and saving. Install the project identity, data and revision together only on the latest successful load. Ignore late responses. On failure retain the previous consistent selection or show a retry state. Test switching between projects with equal revisions and out-of-order responses.
+
+While saving, freeze the submitted editor and prevent dismissal, Cancel and in-app project changes until the bounded request settles. Restore access on failure. Cancel discards local edits only. After an uncertain outcome warn that the server may have saved the change.
+
+Use the existing local save route and shared #6 patch validation and persistence rules. Send only changed editable keys and the revision and project identity captured when editing began. Submit the entire ordered questions list only when changed. Keep the original concept and continuity save operation compatible. Do not send an unchanged oversized concept to save continuity. Keep project settings, media, notes, continuity and unrelated fields intact. Explicit next-action edits must survive creation of the first shot.
+
+Keep the loopback, origin, media masking and 65,536-byte JSON body protections. Measure the complete encoded request including its envelope. Refuse an oversized request without truncation and explain how to shorten or split it. Disable duplicate submission during save. Bound the wait for a response. On success update the displayed record and revision. Ignore responses for a different project or editing session. On validation failure, conflict, timeout or network error keep the draft available to copy and offer an explicit reload. For uncertain outcomes reread before retrying. Never silently retry or apply a stale draft to a newer revision. Manual refresh after external changes is sufficient.
+
+**Must do:**
+
+- Document and walk through a one-line idea, a partial brief and a treatment. Resume from saved decisions without promoting suggestions or losing open questions.
+- Round-trip every #6 field between studio and CLI, including clearing, Unicode, literal markup, multiline questions and untouched CRLF. Verify continuity, references, actual timing and selections survive.
+- Exercise the studio before any shots and after the first shot, including legacy question warnings, cancellation, stale edits, duplicate saves, failed responses and oversized requests. Verify newer changes survive and unsaved text remains recoverable.
+- Provide README examples and automated checks for the save route and editor submission behavior. Keep the full suite passing without production media.
+
+**May miss:**
+
+- Approvals, revision snapshots and review controls (#9), reference coverage tracking (#10), live synchronization, automatic merging and draft recovery after closing the browser.
+- Editing non-text legacy questions or saving one value larger than the request budget.
