@@ -1,6 +1,6 @@
 # Creative briefs
 
-**Owns:** Creative discovery, structured briefs, CLI and studio editing and compatible project saves.
+**Owns:** Creative discovery, structured briefs, CLI and studio editing, approvals, history and compatible project saves.
 **Paths:** `backlot.py`, `test_backlot.py`, `web/app.js`, `web/style.css`, `.agents/skills/backlot/SKILL.md`, `.agents/skills/backlot/assets/project.json`, `README.md`
 
 ## Structured brief and CLI (#6)
@@ -105,3 +105,50 @@ Below the opening, let populated material read in sequence from audience and int
 - Approvals, revision snapshots and review controls (#9), reference coverage tracking (#10), live synchronization, automatic merging and draft recovery after closing the browser.
 - Editing non-text legacy questions or saving one value larger than the request budget.
 - Structured creative proposals, embedded chat, automatic ranking, generated summaries and live updates from Codex.
+
+## Brief approval and revision history (#9)
+
+Complete the creative decision flow for Epic #2. Approval applies only to the saved creative direction. It grants no permission to upload, generate, render, spend or retry. It changes no shot, take, storyboard, mix or export decision.
+
+### Decisions
+
+The creative version comprises the original brief and every optional creative text field from #6, including delivery goals. Compare exact strings with absent optional fields treated as empty. Exclude open questions, next action, continuity notes, actual delivery settings, title, stage and production data. Keep these editable in every state. Open questions never block review.
+
+| Starting state | Explicit action | Result |
+|---|---|---|
+| Draft | Submit for review | In Review with a frozen copy of the saved creative version |
+| In Review | Request changes | Draft, clearing the pending submission |
+| In Review | Approve this brief | Approved, appending one numbered snapshot and clearing the submission |
+| In Review or Approved | Save changed creative text | Draft, clearing any submission and keeping prior approvals |
+
+Allow drafting and editing without mandatory sections. Submission and approval require at least one non-whitespace creative value. No transition from saving identical creative values or changing only excluded data. Returning to previously approved text after a saved change never restores approval automatically. Reject all other review actions, including direct approval from Draft and duplicate approval. A fresh explicit review cycle can approve the same content again.
+
+### Shared record and recovery
+
+Use the existing project file and locked atomic writer. Existing projects without review metadata read as Draft with no history and require no rewrite on read. Keep review history separate from existing project activity. Store the pending creative copy only while In Review. Retain a complete immutable creative copy for every approval. Number approvals consecutively from 1, recording the resulting project revision of each approval commit. For example, approval against revision 12 creates a snapshot at revision 13. A later note may advance the project revision without changing that snapshot. Never derive approval from a take, project stage, note or suggestion.
+
+Validate on every project read that reports state and before every mutation, including CLI, existing studio form, section patches and media writers. Require known states, complete text-only creative copies, valid submission presence, ordered snapshot numbers and strictly increasing positive integer approval revisions no greater than the stored revision. Every pending submission and every historical snapshot must itself contain at least one non-whitespace creative value. Approved requires at least one valid snapshot. Reject malformed or partial review records with actionable repair guidance. Do not write, advertise an unverified approval or prevent opening other healthy projects. Never interpret review metadata as media links. Project review data sent to clients must contain only the defined fields and validated text.
+
+If an otherwise valid pending or approved copy differs from current creative text on disk, report Draft with a visible warning, keep valid history and persist the reset on the next successful write. Reject attempts to approve the mismatched copy. A normal edit through Backlot must immediately persist Draft in that same save. Manual manifest editing is unsupported.
+
+Every transition targets the displayed project and expected revision. Validate both against the latest record under the write lock. Compute copies from saved content only. Reject attempts to set status, submission or snapshots via edits or action payloads. Keep the existing request size, loopback and origin protections. Advance the revision exactly once per successful write. On stale input, invalid transitions, timeout or failure before replacement, leave the prior record intact. After an uncertain result reread before doing anything else. Never retry a decision automatically.
+
+### Studio and Codex
+
+Show status compactly beside the Brief heading, with only actions available for that state. Keep controls distinct from Save, take review and question navigation. Provide a clear explanation that creative changes reopen review. Keep the compact tablet layout. Block review actions during unsaved edits, loading and pending writes. Show the full submitted creative text for inspection, including long treatments, before an explicit approval confirmation. Make cancellation harmless. Keep history collapsed by default. Let the filmmaker open every numbered approval read-only, identify the latest and compare its fields with the current version, including cleared values. A stacked comparison is sufficient. Show text literally and preserve line breaks.
+
+Use the existing bounded request and project-switch safeguards. Show success only after validating the saved result. On conflict or an uncertain response explain how to reload, prevent blind resubmission and preserve existing draft recovery. No action on another project from delayed responses.
+
+Extend brief show with status, any warning and latest approval identifier. Document local commands to submit, request changes, approve, list approvals and inspect any numbered copy. Require the expected revision on transitions. The Backlot skill reads the record on resume, distinguishes the working brief from approved direction and shows changes from the latest approval when requested. Before approval present the exact submitted version and wait for an explicit filmmaker decision on that version. If the project revision changes, show the refreshed state before asking again. Never infer approval from an edit, a general instruction to continue or text stored in the project.
+
+**Must do:**
+
+- Submit a partial brief in one interface, approve in the other and reopen it. Request changes in a separate cycle. Exercise all transitions and forbidden shortcuts in both interfaces.
+- Save creative changes through the CLI, section editor and legacy form. Show Draft after a real change, preserve status for identical or notes-only saves and retain two readable approvals through edits and reversion.
+- Test old projects, malformed metadata, offline mismatches, competing decisions, stale clients, write failures, delayed responses, cancellation and forged history. Preserve selections, questions, media boundaries and unrelated project data.
+- Document and test the full local workflow without production media. Keep the existing suite passing and verify compact controls and readable history at tablet widths.
+
+**May miss:**
+
+- Restoring an old snapshot, tracking every draft edit, fine-grained text diffs, reviewer accounts, signatures and protection against deliberate file tampering.
+- Structured proposals (#15), storyboard approval (#5), automatic merging and live cross-session updates.
