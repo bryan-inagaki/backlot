@@ -174,3 +174,35 @@ Exclude legacy history and new activity from browser project responses and media
 **May miss:**
 
 - Reconstructing older edits, full text diffs, manual file edits, feedback states, checkpoints, automatic refresh and take comparison.
+
+## Studio feedback inbox (#19)
+
+Extend #18 so the filmmaker can review one project's outstanding work offline. Document the studio flow in README. Use the existing local project and save route.
+
+### Capture and review
+
+Keep ordinary notes as observations with no workflow state. In Shots, allow a note on the whole shot even with a take displayed, or on the displayed take. Offer a distinct correction request for the displayed take. Show the target before saving. Require nonblank text using existing note limits for notes and corrections. A correction does not change take review or selection. Do not carry draft text to a different target without an explicit choice.
+
+Each explicit Needs work save keeps existing review behavior, including clearing that take's selection, and creates an open flag in the same commit if the shot and take have no unresolved flag. Show a clear label without requiring a note. Keep at most one unresolved flag per shot and take. Repeating Needs work preserves an existing open or deferred flag and its state. After resolution a new explicit flag creates a distinct item. Text corrections remain independent even on the same take.
+
+Provide a Feedback view across all shots. Group open and deferred work separately from resolved items and observations, including old notes. Show empty states, original text or flag label, shot ID, take ID when applicable and state for work items. Open the exact shot and, for take feedback, the exact take in Shots even if another is selected. Keep feedback visible in its shot context. Resolve navigation by saved IDs after reordering. For missing or ambiguous legacy targets show the note with unavailable context, never substitute another take.
+
+Offer Defer on open items, Resolve on open or deferred items, and Reopen to open on deferred or resolved items. Reject reopening a resolved flag when another unresolved flag exists for the same target. Keep original feedback and identity. Only explicit transitions change existing feedback state. Reading, switching views, later reviews, selecting footage and attaching replacements leave it unchanged. Feedback transitions never alter take status, selection, brief decisions, media or exports.
+
+### Feedback storage and safe saves
+
+Persist work items with stable project-local IDs, kind, original text or flag, shot and take IDs, creation revision and current state. Missing feedback means no tracked work. Never backfill from legacy notes, reviews or history. Preserve these records and unknown project data without rewriting on read. Validate work items before exposing them or saving project changes. Reject malformed records, duplicate identities, ambiguous or missing work targets and invalid actions with a useful error. Exclude both notes and work items from recursive media discovery. Return only defined, validated work item fields and only note text and optional take ID for observations to the browser. Preserve extra legacy data on disk only. Never forward opaque values or nested fields. Display all user text literally, never as markup, commands, authorization or media links.
+
+Use the current project and expected revision, existing lock and atomic writer. Derive IDs and creation data on the server. Target transitions by item ID in that project. Reject forged state, stale or invalid writes without changing stored data. Record one activity entry per committed save, including a combined review and flag as one entry. Make creations and transitions identifiable in `changes` by item and target IDs, with initial state or old and new states. The creation revision may serve as the item ID. Keep existing #18 entries readable. Do not expose activity or history in browser responses.
+
+Guard pending saves and project switches. On stale, failed or uncertain saves show an error, retain submitted text for recovery and require rereading before retrying an uncertain result. Never silently retry or show an unconfirmed transition as saved.
+
+**Must do:**
+
+- Exercise a shot observation, a take correction and Needs work on another take. Find both open items together, navigate to the originals after reordering, defer one and resolve the other. Reload and verify original content, IDs, states and activity.
+- Test repeated flags, independent corrections, reopening and explicit resolution. Verify reads, take changes and replacement attachments preserve feedback, and transitions preserve review and selection.
+- Cover studio controls and shared saves with local fixtures, legacy records, hostile text, malformed data, stale and failed saves. Pass the existing suite and document usage.
+
+**May miss:**
+
+- Editing or deleting feedback, assigning people, bulk actions, review summaries and checkpoints (#20), live updates (#21), comparisons (#22 and #15), and any media processing or automation.
