@@ -420,13 +420,44 @@ class Brief(unittest.TestCase):
         script = r"""
 const fs = require("node:fs"), vm = require("node:vm");
 const project = JSON.parse(fs.readFileSync(0, "utf8"));
-const nodes = new Map();
+const nodes = new Map(), requests = [];
+let draft = "", failure = "", alertText = "";
+const dialog = {
+  open: false,
+  set innerHTML(html) { this.html = html; draft = ""; },
+  showModal() { this.open = true; },
+  close() { this.open = false; },
+  querySelectorAll() { return []; }
+};
+nodes.set("dialog", dialog);
 const document = {
   querySelector(key) { if (!nodes.has(key)) nodes.set(key, {}); return nodes.get(key); },
   querySelectorAll() { return []; }
 };
 const context = vm.createContext({document, window:{}, project, AbortController,
-  fetch: async url => ({ok:true, json:async () => url === "/projects" ? [{id:"test",title:"Test"}] : project}),
+  requests, setDraft: value => { draft = value; }, setFailure: value => { failure = value; },
+  confirm: () => true,
+  draftText: () => draft, alertText: () => alertText,
+  FormData: class { constructor() { return [["note", draft]]; } },
+  alert: message => { alertText = message; },
+  fetch: async (url, options) => {
+    if (url !== "/save") return {ok:true, json:async () =>
+      url === "/projects" ? [{id:"test",title:"Test"}] : structuredClone(project)};
+    const data = JSON.parse(options.body);
+    requests.push(data);
+    if (failure === "network") throw Error("Connection lost");
+    if (failure === "stale") return {ok:false, json:async () => ({error:"Project changed. Reread or refresh before saving."})};
+    if (data.revision !== project.revision || data.project !== "test") throw Error("Wrong save identity");
+    const shot = project.shots.find(x => x.id === data.shot);
+    const revision = ++project.revision;
+    if (data.op === "note") shot.notes.push({text:data.note,take:data.id});
+    else if (data.op === "correction") project.feedback.push({id:revision,createdRevision:revision,
+      kind:"correction",text:data.note,shot:data.shot,take:data.id,state:"open"});
+    else if (data.op === "feedbackTransition") {
+      project.feedback.find(x => x.id === data.item).state = {defer:"deferred",resolve:"resolved"}[data.action];
+    } else throw Error("Unexpected request");
+    return {ok:true, json:async () => structuredClone(project)};
+  },
   setTimeout() {}, clearTimeout() {}});
 vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
 (async () => {
@@ -444,6 +475,46 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
       const controls = $("main").innerHTML;
       if (!controls.includes("Shot observation") || !controls.includes("Take observation") ||
           !controls.includes("Request correction")) throw Error("Missing capture controls");
+      const submit = () => document.onsubmit({preventDefault(){}, target:{id:"feedback-editor"}});
+      await click({a:"note-shot"});
+      if (!feedbackDraft || feedbackDraft.id !== null || !$("dialog").html.includes("Shot 09")) throw Error("Wrong shot draft");
+      setDraft("Whole shot");
+      await submit();
+      if (requests[0].op !== "note" || requests[0].shot !== "09" || requests[0].id !== null ||
+          requests[0].note !== "Whole shot" || $("dialog").open) throw Error("Wrong shot note save");
+      await click({a:"correction"});
+      setDraft("Fix this take");
+      await submit();
+      if (requests[1].op !== "correction" || requests[1].shot !== "09" || requests[1].id !== "b" ||
+          requests[1].note !== "Fix this take" || p.feedback.at(-1).text !== "Fix this take")
+        throw Error("Wrong correction save");
+      await click({a:"feedback-defer",item:"4"});
+      if (requests[2].op !== "feedbackTransition" || requests[2].item !== 4 ||
+          requests[2].action !== "defer" || "shot" in requests[2] ||
+          p.feedback.at(-1).state !== "deferred") throw Error("Wrong transition");
+      await click({a:"correction"});
+      setDraft("Recoverable draft");
+      setFailure("stale");
+      await submit();
+      if (!reviewReloadRequired || !feedbackDraft || !$("dialog").open || !$("#feedback-submit").disabled ||
+          draftText() !== "Recoverable draft" || !$("#feedback-error").textContent.includes("Project changed") ||
+          !alertText().includes("Project changed") || p.revision !== 5)
+        throw Error("Stale save lost draft or installed unconfirmed change");
+      await submit();
+      if (requests.length !== 4) throw Error("Retried stale result");
+      setFailure("");
+      await click({a:"reload"});
+      if (reviewReloadRequired || feedbackDraft || $("dialog").open) throw Error("Reload did not clear recovery state");
+      await click({a:"feedback-context",shot:"09",take:"b"});
+      await click({a:"note-take"});
+      setDraft("Network draft");
+      setFailure("network");
+      await submit();
+      if (!reviewReloadRequired || !feedbackDraft || draftText() !== "Network draft" ||
+          !$("#feedback-error").textContent.includes("Connection lost") || p.revision !== 5)
+        throw Error("Failed save lost draft");
+      await submit();
+      if (requests.length !== 5) throw Error("Retried failed result");
     })()
   `, context);
 })().catch(error => { console.error(error); process.exitCode = 1; });
@@ -489,6 +560,20 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
         self.assertEqual(b.load("test"), p)
         p = save("feedbackTransition", item=correction, action="reopen")
         p = save("select", shot="09", id="a")
+        p = save("correction", shot="09", id="a", note="First selected correction")
+        selected_correction = p["feedback"][-1]["id"]
+        p = save("correction", shot="09", id="a", note="Independent correction")
+        second = p["feedback"][-1]["id"]
+        self.assertNotEqual(selected_correction, second)
+        self.assertEqual(p["feedback"][-1]["text"], "Independent correction")
+        self.assertEqual(p["feedback"][0]["state"], "open")
+        selected_shot = p["shots"][1]
+        p = save("feedbackTransition", item=second, action="resolve")
+        self.assertEqual(p["shots"][1], selected_shot)
+        self.assertEqual(p["feedback"][0]["state"], "open")
+        self.assertEqual(p["feedback"][-1]["state"], "resolved")
+        self.assertEqual(p["feedback"][-2]["state"], "open")
+        self.assertEqual(p["feedback"][-2]["text"], "First selected correction")
         visible, files = b.public("test", p)
         self.assertEqual(visible["feedback"][0]["text"], "<script>literal</script>")
         self.assertEqual(visible["shots"][1]["notes"][0], {"text": "Legacy", "take": "missing"})
