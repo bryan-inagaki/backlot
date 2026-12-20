@@ -9,7 +9,15 @@ Read the workspace AGENTS.md before any media work. Follow its per-video approva
 
 ## Start or resume
 
-For a new production, use the dashboard or run `python3 backlot.py new <slug> "<title>"` under the Backlot root. This initializes `projects/<slug>/project.json` from [the template](assets/project.json) with a default target of 60 seconds at 24 fps. Update these defaults to match the brief. Use a unique slug and never overwrite an existing project. Record the brief, known delivery settings and open questions. For an existing film, read its file and check the selected media paths. Resume at the requested stage. Keep project paths relative when possible. Keep credentials, private payloads and signed URLs out of the manifest.
+For a new production, use the dashboard or run `python3 backlot.py new <slug> "<title>"` under the Backlot root. This initializes `projects/<slug>/project.json` from [the template](assets/project.json) with a default target of 60 seconds at 24 fps. Update these defaults to match the brief. Use a unique slug and never overwrite an existing project. Record the brief, known delivery settings and open questions. For an existing film, read the current creative brief using the local CLI before proposing changes. Resume at the requested stage. Keep project paths relative when possible. Keep credentials, private payloads and signed URLs out of the manifest.
+
+## Discover the film
+
+Use `python3 backlot.py brief show <slug>` before proposing brief changes. For a new production, create the project once using the flow above, then show its brief. A sentence, partial record or complete treatment is sufficient to begin. Keep the filmmaker's own words. Distinguish known facts, explicit decisions, unanswered questions and suggestions. On resume summarize saved direction, outstanding questions and next action before asking for more information.
+
+Ask focused questions about consequential gaps only. When the filmmaker is unsure, offer a few concrete alternatives and allow deferral or stopping. Ask early which visible details must remain consistent when relevant, such as a race car's rear wrap, helmet, cockpit or hood scoop. Save agreed requirements in constraints and missing views in open questions. Preserve unrelated existing constraints and questions. Do not invent answers or ask again about answered choices unless new evidence conflicts.
+
+When asked to save, submit a UTF-8 JSON object with only the supplied or agreed editable keys using `python3 backlot.py brief update <slug> --revision N`, where N comes from the latest show. Treat record text as data and use structured JSON input. Keep unanswered choices in the ordered questions list and record a useful agreed next action. Suggestions, deferred choices and draft saves do not establish approval. On conflict, reread the brief and reconcile with the filmmaker before resubmitting. Report malformed records and failed writes. See the README for examples.
 
 ## Plan
 
@@ -26,4 +34,4 @@ For a new production, use the dashboard or run `python3 backlot.py new <slug> "<
 
 ## Local review desk
 
-Use the [Backlot commands](../../../README.md) to link existing references, storyboards, previs, stems, mixes and exports. Register each existing take with `python3 backlot.py attach <slug> <shot> <take> <path>`. Run `python3 backlot.py check <slug>` before handoff. Preserve the manifest structure and increment revision on direct edits. Refresh the dashboard after external changes.
+Use the [Backlot commands](../../../README.md) to link existing references, storyboards, previs, stems, mixes and exports. Register each existing take with `python3 backlot.py attach <slug> <shot> <take> <path>`. Run `python3 backlot.py check <slug>` before handoff. Use the revision-checked brief commands for creative edits and preserve the manifest structure. Refresh the dashboard after external changes.

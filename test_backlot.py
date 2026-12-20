@@ -2,6 +2,8 @@ import unittest, tempfile, json, subprocess, sys, threading
 from pathlib import Path
 from unittest.mock import patch
 import backlot as b
+import io
+from types import SimpleNamespace
 
 
 class Review(unittest.TestCase):
@@ -185,16 +187,85 @@ class Brief(unittest.TestCase):
         self.assertEqual(export["path"], str(original.resolve()))
         self.assertEqual(export["seconds"], 1)
 
+    def test_studio_partial_save_route(self):
+        project = b.load("test")
+        project["continuity"] = ["original\r\ncontinuity"]
+        original = "/hidden/movie.mp4"
+        legacy = ["first\r\nline", {"nested": {"path": original, "poster": "/hidden/code.exe"}}, "last"]
+        project["openQuestions"] = legacy
+        b.store("test", project)
+        def request(path, data=None):
+            # Exercise the real handler without needing to bind a socket.
+            handler = object.__new__(b.Handler)
+            handler.server = SimpleNamespace(server_port=8765)
+            handler.command = "POST" if data is not None else "GET"
+            handler.path = path
+            body = data.encode() if isinstance(data, str) else data or b""
+            handler.headers = {"Host": "127.0.0.1:8765",
+                               "Origin": "http://127.0.0.1:8765",
+                               "Content-Type": "application/json",
+                               "Content-Length": str(len(body))}
+            handler.rfile = io.BytesIO(body)
+            replies = []
+            handler.reply = lambda data, mime="application/json", code=200: replies.append((code, data))
+            handler.do_GET()
+            self.assertEqual(len(replies), 1)
+            return replies[0]
+
+        def save(revision, patch):
+            body = json.dumps(dict(project="test", revision=revision, op="briefPatch", patch=patch),
+                              ensure_ascii=False).encode()
+            return request("/save", body)
+
+        code, record = request("/project/test")
+        self.assertEqual(code, 200)
+        self.assertEqual(record["openQuestions"], [legacy[0], "[Legacy non-text question]", legacy[2]])
+        self.assertTrue(record["openQuestionsReadOnly"])
+        self.assertEqual(b.public("test", b.load("test"))[1], {})
+        self.assertEqual(save(0, {"openQuestions": []})[0], 400)
+        patch = {key: "  literal <img> 🌊\r\n" for key in b.TEXT_FIELDS}
+        patch["nextAction"] = b.FIRST_ACTION
+        code, record = save(0, patch)
+        self.assertEqual(code, 200)
+        self.assertEqual(b.load("test")["openQuestions"], legacy)
+        self.assertEqual(record["continuity"], project["continuity"])
+        cli = json.loads(self.cli("brief", "show", "test").stdout)
+        for key in patch:
+            self.assertEqual(cli[key], record[key])
+            self.assertEqual(record[key], patch[key])
+        self.assertEqual(save(0, {"intent": "stale"})[0], 400)
+        self.assertEqual(save(1, {"brief": "🌊" * 16384})[0], 400)
+        self.assertEqual(save(1, {"intent": "", "brief": ""})[0], 200)
+        self.assertEqual(b.load("test")["revision"], 2)
+        body = json.dumps(dict(project="test", revision=2, op="add", title="First", frames=24, direction="Pan"))
+        self.assertEqual(request("/save", body)[0], 200)
+        self.assertEqual(b.load("test")["nextAction"], b.FIRST_ACTION)
+
     def test_studio_brief_editor_preserves_untouched_controls(self):
         project = b.load("test")
         project["brief"] = "\nOriginal concept\r\n  with space"
         project["continuity"] = ["\nFirst\r\nsecond", "  padded  ", "", "last"]
+        project["openQuestions"] = ["\nfirst\r\nsecond", "remove me"]
         script = r"""
 const fs = require("node:fs");
 const vm = require("node:vm");
 const project = JSON.parse(fs.readFileSync(0, "utf8"));
 const saves = [];
 const fields = {};
+let hold = false, finishSave, finishSlow, deadline;
+const status = {textContent:"", querySelector() { return null; }, append() {}};
+const list = {append() {}};
+function makeRow() {
+  const control = {focus() {}};
+  return {
+    set innerHTML(html) {
+      control.value = html.match(/<textarea[^>]*>([\s\S]*?)<\/textarea>/)[1].replace(/\r\n?/g, "\n").replace(/^\n/, "");
+    },
+    querySelector() { return control; },
+    remove() {},
+  };
+}
+const projectList = [{id:"fast", title:"Fast"}, {id:"slow", title:"Slow"}];
 const dialog = {
   set innerHTML(html) {
     for (const [, name, text] of html.matchAll(/<textarea name="([^"]+)"[^>]*>([\s\S]*?)<\/textarea>/g)) {
@@ -202,30 +273,44 @@ const dialog = {
       fields[name] = {value: text.replace(/\r\n?/g, "\n").replace(/^\n/, "")};
     }
   },
-  querySelector(selector) { return fields[selector.split('"')[1]]; },
+  querySelector(selector) { return selector === "button.gold" ? {} : fields[selector.split('"')[1]]; },
   showModal() {},
   close() {},
+  querySelectorAll() { return []; },
 };
 const document = {
-  querySelector(selector) { return selector === "dialog" ? dialog : {}; },
+  querySelector(selector) { return selector === "dialog" ? dialog : selector === "#editor-status" ? status : selector === "#question-list" ? list : {}; },
+  createElement(tag) { return tag === "div" ? makeRow() : {dataset:{}}; },
   querySelectorAll() { return []; },
 };
 const context = vm.createContext({
   document, window: {}, project, fields,
+  setHold: () => { hold = true; },
+  completeSave: () => finishSave(),
+  completeSlow: () => finishSlow(),
+  expire: () => deadline(),
+  confirm: () => true,
   FormData: class {
     constructor() {
       return Object.entries(fields).map(([key, control]) => [key, control.value]);
     }
   },
   fetch: async (url, options) => {
-    if (url === "/projects") return {ok: true, json: async () => []};
+    if (url === "/projects") return {ok: true, json: async () => projectList};
+    if (url === "/project/slow") return new Promise(resolve => { finishSlow = () => resolve({ok:true,json:async () => ({...project,title:"Slow"})}); });
+    if (url === "/project/fast") return {ok: true, json: async () => ({...project,title:"Fast"})};
     if (url === "/save") {
       saves.push(JSON.parse(options.body));
+      if (hold) return new Promise(resolve => {
+        finishSave = () => resolve({ok:true,json:async () => ({...project, ...saves.at(-1).patch, revision:project.revision + 1})});
+      });
+      Object.assign(project, saves.at(-1).patch);
+      project.revision++;
       return {ok: true, json: async () => project};
     }
     throw Error("Unexpected request: " + url);
   },
-  setTimeout() {}, clearTimeout() {},
+  setTimeout(callback, ms) { if (ms === 10000) deadline = callback; }, clearTimeout() {}, TextEncoder, AbortController,
   alert(message) { throw Error(message); },
 });
 vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
@@ -237,13 +322,60 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
       p = project;
       pid = "test";
       tab = 2;
-      const event = {preventDefault() {}, target: {id: "brief"}};
-      modal("brief");
+      const event = {preventDefault() {}, target: {id: "section-editor"}};
+      sectionModal("concept");
+      await document.onsubmit(event);
+      sectionModal("continuity");
       fields.continuity.value = "changed";
       await document.onsubmit(event);
-      modal("brief");
+      sectionModal("concept");
       fields.brief.value = "changed concept";
       await document.onsubmit(event);
+      sectionModal("action");
+      document.oninput({target: {name: "nextAction"}});
+      await document.onsubmit(event);
+      const slow = load("slow");
+      await load("fast");
+      completeSlow();
+      await slow;
+      if (pid !== "fast" || p.title !== "Fast") throw Error("stale load installed");
+      sectionModal("concept");
+      fields.brief.value = "pending";
+      setHold();
+      const pending = document.onsubmit(event);
+      await document.onsubmit(event);
+      if (!saving || discardEditor()) throw Error("pending save can be dismissed");
+      await load("slow");
+      if (pid !== "fast") throw Error("pending save allowed project change");
+      completeSave();
+      await pending;
+      if (p.brief !== "pending") throw Error("pending result not installed");
+      sectionModal("concept");
+      fields.brief.value = "🌊".repeat(16384);
+      await document.onsubmit(event);
+      if (!editor || !document.querySelector("#editor-status").textContent.includes("65,536"))
+        throw Error("oversized edit was not retained");
+      fields.brief.value = "recoverable";
+      const uncertain = document.onsubmit(event);
+      expire();
+      await uncertain;
+      if (saving || !editor.reloadRequired || fields.brief.value !== "recoverable")
+        throw Error("timeout lost draft");
+      await document.onsubmit(event);
+      await load("missing");
+      if (!editor || fields.brief.value !== "recoverable") throw Error("failed reload lost draft");
+      if (!discardEditor()) throw Error("cancel remained locked");
+      completeSave();
+      await Promise.resolve();
+      if (p.brief !== "pending") throw Error("late save response installed");
+      sectionModal("questions");
+      document.onclick({target: {closest: () => ({dataset: {a: "question-add"}})}});
+      editor.questions.at(-1).control.value = "new\\nmultiline";
+      const row = editor.questions[1].row;
+      document.onclick({target: {closest: selector => selector === ".question-row" ? row : {dataset: {a: "question-remove"}}}});
+      const questionSave = document.onsubmit(event);
+      completeSave();
+      await questionSave;
     })()
   `, context);
   console.log(JSON.stringify(saves));
@@ -256,11 +388,16 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
             timeout=5,
         )
         self.assertEqual(result.returncode, 0, result.stderr.decode())
-        first, second = json.loads(result.stdout)
-        self.assertEqual(first["brief"], project["brief"])
-        self.assertEqual(first["continuity"], ["changed"])
-        self.assertEqual(second["brief"], "changed concept")
-        self.assertEqual(second["continuity"], project["continuity"])
+        first, second, third, fourth, fifth, sixth = json.loads(result.stdout)
+        self.assertEqual(first["patch"], {"continuity": ["changed"]})
+        self.assertEqual(second["patch"], {"brief": "changed concept"})
+        self.assertEqual(first["revision"], 0)
+        self.assertEqual(second["revision"], 1)
+        self.assertEqual(third["patch"], {"nextAction": b.FIRST_ACTION})
+        self.assertEqual(fourth["project"], "fast")
+        self.assertEqual(fourth["patch"], {"brief": "pending"})
+        self.assertEqual(fifth["patch"], {"brief": "recoverable"})
+        self.assertEqual(sixth["patch"], {"openQuestions": ["\nfirst\r\nsecond", "new\nmultiline"]})
 
     def test_invalid_and_limit(self):
         def run(payload, rev="0"):

@@ -381,3 +381,48 @@ output {
     width: 20px;
   }
 }
+
+.brief-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+.brief-card {
+  padding: 16px 20px;
+}
+.brief-card h3, .brief-extra h3 {
+  font-size: 17px;
+}
+.brief-card p {
+  margin: 8px 0;
+}
+.brief-card strong {
+  display: block;
+  margin-top: 12px;
+  font-size: 13px;
+}
+.brief-extra {
+  margin-top: 14px;
+}
+.question-row {
+  margin: 10px 0;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 12px;
+}
+#editor-status {
+  min-height: 1.6em;
+}
+button:disabled, textarea:disabled, select:disabled {
+  opacity: .65;
+  cursor: default;
+}
+@media (max-width: 850px) {
+  .brief-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 560px) {
+  .brief-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
