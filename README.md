@@ -61,10 +61,13 @@ The CLI edits local project records with no media processing. Read the current r
 python3 backlot.py new night-race "Night race"
 python3 backlot.py brief show night-race
 python3 backlot.py brief update night-race --revision 0 <<'JSON'
-{"brief":"A night race","intent":"Build suspense","audience":"Race fans"}
+{"brief":"A night race","intent":"Build suspense – Spannung","audience":"Race fans"}
 JSON
 python3 backlot.py brief update night-race --revision 1 <<'JSON'
 {"desiredEmotionalResponse":"Anticipation","storyBeats":"Grid\nFlag","charactersAndSubjects":"Driver","locations":"Track","visualStyle":"Noir","cinematography":"Low angles","lighting":"Headlights","sound":"Engine","music":"Sparse","dialogue":"","durationGoal":"45 seconds","aspectRatio":"16:9","deliveryRequirements":"Festival master","constraints":"One location","exclusions":"No crowds","openQuestions":["Which corner?\nCheck the map."],"nextAction":"Review lighting"}
+JSON
+python3 backlot.py brief update night-race --revision 2 <<'JSON'
+{"intent":"","openQuestions":[]}
 JSON
 python3 backlot.py brief show night-race
 ```

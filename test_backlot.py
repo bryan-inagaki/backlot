@@ -121,6 +121,83 @@ class Brief(unittest.TestCase):
             self.assertEqual(updated[key], p[key])
         self.assertEqual(updated["nextAction"], b.FIRST_ACTION)
 
+    def test_studio_brief_editor_preserves_untouched_controls(self):
+        project = b.load("test")
+        project["brief"] = "\nOriginal concept\r\n  with space"
+        project["continuity"] = ["\nFirst\r\nsecond", "  padded  ", "", "last"]
+        script = r"""
+const fs = require("node:fs");
+const vm = require("node:vm");
+const project = JSON.parse(fs.readFileSync(0, "utf8"));
+const saves = [];
+const fields = {};
+const dialog = {
+  set innerHTML(html) {
+    for (const [, name, text] of html.matchAll(/<textarea name="([^"]+)"[^>]*>([\s\S]*?)<\/textarea>/g)) {
+      // HTML textareas normalize line endings and ignore the first newline.
+      fields[name] = {value: text.replace(/\r\n?/g, "\n").replace(/^\n/, "")};
+    }
+  },
+  querySelector(selector) { return fields[selector.split('"')[1]]; },
+  showModal() {},
+  close() {},
+};
+const document = {
+  querySelector(selector) { return selector === "dialog" ? dialog : {}; },
+  querySelectorAll() { return []; },
+};
+const context = vm.createContext({
+  document, window: {}, project, fields,
+  FormData: class {
+    constructor() {
+      return Object.entries(fields).map(([key, control]) => [key, control.value]);
+    }
+  },
+  fetch: async (url, options) => {
+    if (url === "/projects") return {ok: true, json: async () => []};
+    if (url === "/save") {
+      saves.push(JSON.parse(options.body));
+      return {ok: true, json: async () => project};
+    }
+    throw Error("Unexpected request: " + url);
+  },
+  setTimeout() {}, clearTimeout() {},
+  alert(message) { throw Error(message); },
+});
+vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
+(async () => {
+  // Let the actual startup load finish before opening the brief dialog.
+  await new Promise(resolve => setImmediate(resolve));
+  await vm.runInContext(`
+    (async () => {
+      p = project;
+      pid = "test";
+      tab = 2;
+      const event = {preventDefault() {}, target: {id: "brief"}};
+      modal("brief");
+      fields.continuity.value = "changed";
+      await document.onsubmit(event);
+      modal("brief");
+      fields.brief.value = "changed concept";
+      await document.onsubmit(event);
+    })()
+  `, context);
+  console.log(JSON.stringify(saves));
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+        result = subprocess.run(
+            ["node", "-e", script, str(b.ROOT / "web/app.js")],
+            input=json.dumps(project).encode(),
+            capture_output=True,
+            timeout=5,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        first, second = json.loads(result.stdout)
+        self.assertEqual(first["brief"], project["brief"])
+        self.assertEqual(first["continuity"], ["changed"])
+        self.assertEqual(second["brief"], "changed concept")
+        self.assertEqual(second["continuity"], project["continuity"])
+
     def test_invalid_and_limit(self):
         def run(payload, rev="0"):
             return self.cli("brief", "update", "test", "--revision", rev, payload=payload)
