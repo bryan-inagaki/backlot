@@ -404,6 +404,253 @@ class Brief(unittest.TestCase):
         self.assertEqual(decide(10, "request-changes")[1]["briefReview"]["status"], "draft")
         self.assertEqual(b.load("test")["shots"], populated["shots"])
 
+    def test_feedback_controls(self):
+        p = b.load("test")
+        s = b.shot("09", "Corner", 24, "")
+        s["takes"] = [dict(id="a", status="approved", seconds=1, width=1920, height=1080),
+                      dict(id="b", status="changes", seconds=1, width=1920, height=1080)]
+        s["selected"] = "a"
+        s["notes"] = [{"text": "<literal>", "take": "missing"}]
+        p["shots"] = [b.shot("10", "Finish", 24, ""), s]
+        p["revision"] = 2
+        p["feedback"] = [
+            dict(id=1, createdRevision=1, kind="correction", text="Needs work", shot="09", take="a", state="open"),
+            dict(id=2, createdRevision=2, kind="flag", text="Needs work", shot="09", take="b", state="open"),
+        ]
+        script = r"""
+const fs = require("node:fs"), vm = require("node:vm");
+const project = JSON.parse(fs.readFileSync(0, "utf8"));
+const nodes = new Map(), requests = [];
+let draft = "", failure = "", alertText = "";
+const dialog = {
+  open: false,
+  set innerHTML(html) { this.html = html; draft = ""; },
+  showModal() { this.open = true; },
+  close() { this.open = false; },
+  querySelectorAll() { return []; }
+};
+nodes.set("dialog", dialog);
+const document = {
+  querySelector(key) { if (!nodes.has(key)) nodes.set(key, {}); return nodes.get(key); },
+  querySelectorAll() { return []; }
+};
+const context = vm.createContext({document, window:{}, project, AbortController,
+  requests, setDraft: value => { draft = value; }, setFailure: value => { failure = value; },
+  confirm: () => true,
+  draftText: () => draft, alertText: () => alertText,
+  FormData: class { constructor() { return [["note", draft]]; } },
+  alert: message => { alertText = message; },
+  fetch: async (url, options) => {
+    if (url !== "/save") return {ok:true, json:async () =>
+      url === "/projects" ? [{id:"test",title:"Test"}] : structuredClone(project)};
+    const data = JSON.parse(options.body);
+    requests.push(data);
+    if (failure === "network") throw Error("Connection lost");
+    if (failure === "stale") return {ok:false, json:async () => ({error:"Project changed. Reread or refresh before saving."})};
+    if (data.revision !== project.revision || data.project !== "test") throw Error("Wrong save identity");
+    const shot = project.shots.find(x => x.id === data.shot);
+    const revision = ++project.revision;
+    if (data.op === "note") shot.notes.push({text:data.note,take:data.id});
+    else if (data.op === "correction") project.feedback.push({id:revision,createdRevision:revision,
+      kind:"correction",text:data.note,shot:data.shot,take:data.id,state:"open"});
+    else if (data.op === "feedbackTransition") {
+      project.feedback.find(x => x.id === data.item).state = {defer:"deferred",resolve:"resolved"}[data.action];
+    } else throw Error("Unexpected request");
+    return {ok:true, json:async () => structuredClone(project)};
+  },
+  setTimeout() {}, clearTimeout() {}});
+vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
+(async () => {
+  await new Promise(resolve => setImmediate(resolve));
+  await vm.runInContext(`
+    (async () => {
+      const click = dataset => document.onclick({target:{closest:() => ({dataset})}});
+      await click({a:"tab3"});
+      const html = $("main").innerHTML;
+      if (!html.includes("Correction") || !html.includes("Flag") ||
+          !html.includes("Context unavailable") || !html.includes("&lt;literal&gt;"))
+        throw Error("Missing feedback groups or unsafe observation");
+      await click({a:"feedback-context",shot:JSON.stringify("09"),take:JSON.stringify("b")});
+      if (tab !== 0 || current().id !== "09" || tid !== "b") throw Error("Wrong context");
+      const controls = $("main").innerHTML;
+      if (!controls.includes("Shot observation") || !controls.includes("Take observation") ||
+          !controls.includes("Request correction")) throw Error("Missing capture controls");
+      const submit = () => document.onsubmit({preventDefault(){}, target:{id:"feedback-editor"}});
+      await click({a:"note-shot"});
+      if (!feedbackDraft || feedbackDraft.id !== null || !$("dialog").html.includes("Shot 09")) throw Error("Wrong shot draft");
+      setDraft("Whole shot");
+      await submit();
+      if (requests[0].op !== "note" || requests[0].shot !== "09" || requests[0].id !== null ||
+          requests[0].note !== "Whole shot" || $("dialog").open) throw Error("Wrong shot note save");
+      await click({a:"correction"});
+      setDraft("Fix this take");
+      await submit();
+      if (requests[1].op !== "correction" || requests[1].shot !== "09" || requests[1].id !== "b" ||
+          requests[1].note !== "Fix this take" || p.feedback.at(-1).text !== "Fix this take")
+        throw Error("Wrong correction save");
+      await click({a:"feedback-defer",item:"4"});
+      if (requests[2].op !== "feedbackTransition" || requests[2].item !== 4 ||
+          requests[2].action !== "defer" || "shot" in requests[2] ||
+          p.feedback.at(-1).state !== "deferred") throw Error("Wrong transition");
+      await click({a:"correction"});
+      setDraft("Recoverable draft");
+      setFailure("stale");
+      await submit();
+      if (!reviewReloadRequired || !feedbackDraft || !$("dialog").open || !$("#feedback-submit").disabled ||
+          draftText() !== "Recoverable draft" || !$("#feedback-error").textContent.includes("Project changed") ||
+          !alertText().includes("Project changed") || p.revision !== 5)
+        throw Error("Stale save lost draft or installed unconfirmed change");
+      await submit();
+      if (requests.length !== 4) throw Error("Retried stale result");
+      setFailure("");
+      await click({a:"reload"});
+      if (reviewReloadRequired || feedbackDraft || $("dialog").open) throw Error("Reload did not clear recovery state");
+      await click({a:"feedback-context",shot:JSON.stringify("09"),take:JSON.stringify("b")});
+      await click({a:"note-take"});
+      setDraft("Network draft");
+      setFailure("network");
+      await submit();
+      if (!reviewReloadRequired || !feedbackDraft || draftText() !== "Network draft" ||
+          !$("#feedback-error").textContent.includes("Connection lost") || p.revision !== 5)
+        throw Error("Failed save lost draft");
+      await submit();
+      if (requests.length !== 5) throw Error("Retried failed result");
+      setFailure("");
+      await click({a:"reload"});
+      const legacy = p.shots[1];
+      const cr = "legacy" + String.fromCharCode(13), lf = "legacy" + String.fromCharCode(10);
+      legacy.takes.push({...legacy.takes[0],id:cr}, {...legacy.takes[0],id:lf});
+      legacy.notes.push({text:"Carriage return target",take:cr});
+      await click({a:"tab3"});
+      const legacyMarkup = $("main").innerHTML.split("Carriage return target")[1];
+      const attrs = legacyMarkup.match(/data-shot="([^"]*)" data-take="([^"]*)"/);
+      const decodeAttribute = value => value.replaceAll(String.fromCharCode(13), String.fromCharCode(10))
+        .replaceAll("&quot;", '"').replaceAll("&amp;", "&");
+      await click({a:"feedback-context",shot:decodeAttribute(attrs[1]),take:decodeAttribute(attrs[2])});
+      if (tid !== cr) throw Error("Legacy context navigated to another take");
+      legacy.takes.push({...legacy.takes.at(-2)});
+      await click({a:"correction"});
+      if ($("dialog").open || !$("output").textContent.includes("ambiguous"))
+        throw Error("Ambiguous correction target was not explained");
+    })()
+  `, context);
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+        result = subprocess.run(["node", "-e", script, str(b.ROOT / "web/app.js")],
+                                input=json.dumps(b.public("test", p)[0]).encode(),
+                                capture_output=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+
+    def test_feedback_lifecycle(self):
+        p = b.load("test")
+        first = b.shot("09", "Corner", 24, "")
+        first["takes"] = [dict(id="a", status="approved"), dict(id="b", status="approved")]
+        first["selected"] = "b"
+        first["notes"] = [{"text": "Legacy", "take": "missing", "path": "/secret.exe"}]
+        p["shots"] = [first, b.shot("10", "Finish", 24, "")]
+        b.store("test", p)
+
+        def save(op, **fields):
+            return b.mutate("test", lambda latest: b.change(latest, dict(
+                project="test", revision=latest["revision"], op=op, **fields)))
+
+        save("note", shot="09", id=None, note="Shot observation")
+        p = save("correction", shot="09", id="a", note="<script>literal</script>")
+        correction = p["feedback"][0]["id"]
+        p = save("review", shot="09", id="b", status="changes")
+        flag = p["feedback"][1]["id"]
+        self.assertIsNone(p["shots"][0]["selected"])
+        self.assertEqual(p["shots"][0]["takes"][0]["status"], "approved")
+        p["shots"].reverse()
+        b.store("test", p)
+        p = save("feedbackTransition", item=correction, action="defer")
+        p = save("feedbackTransition", item=flag, action="resolve")
+        p = save("review", shot="09", id="b", status="changes")
+        new_flag = p["feedback"][-1]["id"]
+        self.assertNotEqual(flag, new_flag)
+        p = save("feedbackTransition", item=new_flag, action="defer")
+        p = save("review", shot="09", id="b", status="changes")
+        self.assertEqual(len(p["feedback"]), 3)
+        self.assertEqual(p["feedback"][-1]["state"], "deferred")
+        with self.assertRaises(ValueError):
+            save("feedbackTransition", item=flag, action="reopen")
+        self.assertEqual(b.load("test"), p)
+        p = save("feedbackTransition", item=correction, action="reopen")
+        p = save("select", shot="09", id="a")
+        p = save("correction", shot="09", id="a", note="First selected correction")
+        selected_correction = p["feedback"][-1]["id"]
+        p = save("correction", shot="09", id="a", note="Independent correction")
+        second = p["feedback"][-1]["id"]
+        self.assertNotEqual(selected_correction, second)
+        self.assertEqual(p["feedback"][-1]["text"], "Independent correction")
+        self.assertEqual(p["feedback"][0]["state"], "open")
+        selected_shot = p["shots"][1]
+        p = save("feedbackTransition", item=second, action="resolve")
+        self.assertEqual(p["shots"][1], selected_shot)
+        self.assertEqual(p["feedback"][0]["state"], "open")
+        self.assertEqual(p["feedback"][-1]["state"], "resolved")
+        self.assertEqual(p["feedback"][-2]["state"], "open")
+        self.assertEqual(p["feedback"][-2]["text"], "First selected correction")
+        visible, files = b.public("test", p)
+        self.assertEqual(visible["feedback"][0]["text"], "<script>literal</script>")
+        self.assertEqual(visible["shots"][1]["notes"][0], {"text": "Legacy", "take": "missing"})
+        self.assertFalse(files)
+        with self.assertRaises(ValueError):
+            b.mutate("test", lambda latest: b.change(latest, dict(
+                project="test", revision=p["revision"] - 1, op="feedbackTransition",
+                item=correction, action="resolve")))
+        with patch.object(b, "store", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                save("feedbackTransition", item=correction, action="resolve")
+        self.assertEqual(b.load("test"), p)
+        path = self.root / "replacement.mp4"
+        path.touch()
+        with patch.object(b, "probe", return_value={"seconds": 1}), \
+             patch.object(b, "poster", return_value="thumbs/private.jpg"):
+            b.attach_take("test", "09", path, "replacement")
+        self.assertEqual(b.load("test")["feedback"], p["feedback"])
+        self.assertEqual(visible["shots"][1]["selected"], "a")
+        self.assertNotIn("activity", visible)
+        reloaded = b.load("test")
+        self.assertEqual(reloaded["feedback"], p["feedback"])
+        entries = b.changes(reloaded, 0)["entries"]
+        self.assertEqual(entries[:5], [
+            dict(revision=1, op="note", shot="09", take=None, note="Shot observation"),
+            dict(revision=2, op="correction", shot="09", take="a", item=2,
+                 text="<script>literal</script>", state="open"),
+            dict(revision=3, op="review", shot="09", take="b", item=3, state="open",
+                 previousStatus="approved", status="changes", clearedSelection="b"),
+            dict(revision=4, op="feedbackTransition", shot="09", take="a", item=2,
+                 previousState="open", state="deferred"),
+            dict(revision=5, op="feedbackTransition", shot="09", take="b", item=3,
+                 previousState="open", state="resolved"),
+        ])
+        self.assertEqual(entries[5], dict(revision=6, op="review", shot="09", take="b", item=6,
+                         state="open", previousStatus="changes", status="changes", clearedSelection=None))
+        self.assertEqual(entries[6], dict(revision=7, op="feedbackTransition", shot="09", take="b",
+                         item=6, previousState="open", state="deferred"))
+        self.assertEqual(entries[8], dict(revision=9, op="feedbackTransition", shot="09", take="a",
+                         item=2, previousState="deferred", state="open"))
+        self.assertEqual(entries[10:13], [
+            dict(revision=11, op="correction", shot="09", take="a", item=11,
+                 text="First selected correction", state="open"),
+            dict(revision=12, op="correction", shot="09", take="a", item=12,
+                 text="Independent correction", state="open"),
+            dict(revision=13, op="feedbackTransition", shot="09", take="a", item=12,
+                 previousState="open", state="resolved"),
+        ])
+        # A transition must reference its actual prior creation within the known history.
+        for item, take in ((1, "a"), (2, "b")):
+            invalid_activity = json.loads(json.dumps(reloaded))
+            transition = invalid_activity["activity"]["entries"][3]
+            transition.update(item=item, take=take)
+            with self.assertRaises(ValueError):
+                b.changes(invalid_activity, 0)
+        invalid = dict(p)
+        invalid["feedback"] = p["feedback"] + [p["feedback"][0]]
+        with self.assertRaises(ValueError):
+            b.public("test", invalid)
+
     def test_project_activity(self):
         project = b.load("test")
         first = b.shot("09", "Corner", 24, "Pan")
@@ -456,7 +703,7 @@ class Brief(unittest.TestCase):
             dict(revision=1, op="plan", shot="09", previousFrames=24, frames=36, fields=["frames"]),
             dict(revision=2, op="note", shot="09", take="a", note=note),
             dict(revision=3, op="review", shot="09", take="b", previousStatus="approved",
-                 status="changes", clearedSelection="b"),
+                 status="changes", clearedSelection="b", item=3, state="open"),
             dict(revision=4, op="attach", shot="09", take="c", status="unreviewed"),
         ]
         self.assertEqual(entries(), expected)
@@ -572,6 +819,10 @@ class Brief(unittest.TestCase):
             dict(op="briefPatch", fields=[]),
             dict(op="briefPatch", fields=["continuity", "brief"]),
             dict(op="add", shot="", frames=24),
+            dict(op="feedbackTransition", shot="01", take="a", item=999,
+                 previousState="open", state="deferred"),
+            dict(op="feedbackTransition", shot="01", take="a", item=5,
+                 previousState="open", state="deferred"),
             dict(op="note", shot="01", take=None, note=""),
             dict(op="note", shot="01", take="", note="text"),
             dict(op="note", shot="01", take=None, note=" " * 3),
