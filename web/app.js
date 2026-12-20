@@ -33,8 +33,10 @@ const options = (a, id, label = (x) => x.label) =>
         `<option value="${esc(x.id)}" ${x.id === id ? "selected" : ""}>${esc(label(x))}</option>`,
     )
     .join("");
+const mutationActions = new Set(["new", "edit", "add", "select", "mix", "export",
+  "unreviewed", "approved", "changes", "rejected"]);
 const btn = (a, t, c = "") =>
-  `<button data-a="${a}" class="${c}">${t}</button>`;
+  `<button data-a="${a}" class="${c}"${reviewReloadRequired && mutationActions.has(a) ? " disabled" : ""}>${t}</button>`;
 const clock = (f) =>
   [
     Math.floor(f / p.delivery.fps / 60),
@@ -122,7 +124,7 @@ function installProject(project, newProject) {
   }
 }
 async function save(op, fields = {}) {
-  if (saving || loading) return;
+  if (saving || loading || reviewReloadRequired) return;
   const project = pid;
   const revision = p.revision;
   freezeEditor(true);
@@ -142,11 +144,17 @@ async function save(op, fields = {}) {
   }
 }
 async function load(id) {
+  if (reviewReloadRequired && id && id !== pid) {
+    $("#projects").value = pid;
+    notify("Reload the current project before switching.");
+    return;
+  }
   if (saving || (editor && Object.keys(editorPatch()).length
       && !confirm("Discard unsaved brief edits if the project reload succeeds?"))) {
     $("#projects").value = pid;
     return;
   }
+  if (reviewReloadRequired) id = pid;
   const sequence = ++loadSequence;
   loading = true;
   $("main").inert = $("nav").inert = true;
@@ -211,12 +219,15 @@ function render() {
     Object.values(p.bumpers || {}).reduce((a, b) => a + b, 0);
   const count = p.shots.filter((s) => s.selected).length;
   const content =
+    (reviewReloadRequired ? '<p role="alert" class="review-reload">Review result uncertain. Reload the project before making changes. ' +
+      btn("reload", "Reload project") + "</p>" : "") +
     (tab === 2 ? "" : `<div class="row spread intro"><h1>${esc(p.title)}</h1><div class="stats">${count} / ${p.shots.length} selected　 ·　 ${p.delivery.fps} fps　 ·　 ${clock(total)} ${total === p.delivery.targetFrames ? "" : " / " + clock(p.delivery.targetFrames)}</div></div>`) +
     [shots, screening, brief][tab]();
   document.querySelectorAll("video,audio").forEach((el) => el.pause());
   document.title = p.title + " · Backlot";
   $("nav").innerHTML = navigation;
   $("main").innerHTML = content;
+  $("header button[data-a=new]").disabled = reviewReloadRequired;
   if (tab === 1) sync();
 }
 function shots() {
@@ -269,7 +280,7 @@ function shots() {
      : ""
  }
  <hr><div class="row spread"><strong>Review notes</strong><small>${s.notes.length}</small></div>
- <form id="note" class="row"><input name="note" required maxlength="4000" placeholder="Add a note for ${esc((mode === "Take" && tid) || "this shot")}" aria-label="Review note"><button>Save</button></form>
+ <form id="note" class="row"><input name="note" required maxlength="4000" placeholder="Add a note for ${esc((mode === "Take" && tid) || "this shot")}" aria-label="Review note"><button${reviewReloadRequired ? " disabled" : ""}>Save</button></form>
  ${s.notes
    .slice()
    .reverse()
@@ -339,7 +350,9 @@ const creativeLabels = Object.assign({}, ...Object.entries(sections)
 const creativeKeys = Object.keys(creativeLabels);
 const creativeContent = project => Object.fromEntries(creativeKeys.map(key => [key, project[key]]));
 const sameCreative = (a, b) => creativeKeys.every(key => a[key] === b[key]);
-const hasCreative = content => creativeKeys.some(key => content[key].trim());
+// Match Python str.isspace(), used by the saved record's nonblank check.
+const creativeNonblank = /[^\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/;
+const hasCreative = content => creativeKeys.some(key => creativeNonblank.test(content[key]));
 function validateReview(project) {
   const keys = (value, expected) => value && typeof value === "object" &&
     !Array.isArray(value) && Object.keys(value).length === expected.length &&
@@ -391,9 +404,7 @@ function reviewControls() {
      r.status === "inReview" ? action("request-changes", "Request changes") +
        action("inspect", "Approve this brief") : '') + '</div>' +
     '<p class="muted">Creative changes reopen review.</p>' +
-    (p.reviewWarning ? '<p role="status">' + esc(p.reviewWarning) + '</p>' : '') +
-    (reviewReloadRequired ? '<p role="alert">Review result uncertain. Reload the project before deciding again. ' +
-      btn("reload", "Reload project") + '</p>' : '') + '</div>';
+    (p.reviewWarning ? '<p role="status">' + esc(p.reviewWarning) + '</p>' : '') + '</div>';
 }
 function approvalHistory() {
   const approvals = p.briefReview.approvals;
@@ -452,7 +463,7 @@ async function decideBrief(action) {
   }
 }
 function editSection(id) {
-  return `<button data-a="section-${id}" class="plain" aria-label="Edit ${sections[id][0]}">Edit</button>`;
+  return `<button data-a="section-${id}" class="plain" aria-label="Edit ${sections[id][0]}"${reviewReloadRequired ? " disabled" : ""}>Edit</button>`;
 }
 function availableQuestions() {
   return p.openQuestions.filter(q => q.trim());
@@ -536,7 +547,7 @@ function textArea(name, label, value) {
   return '<label>' + label + '<textarea name="' + name + '" rows="4">\n' + esc(value) + '</textarea></label>';
 }
 function sectionModal(id) {
-  if (loading || saving || (id === "questions" && p.openQuestionsReadOnly)) return;
+  if (loading || saving || reviewReloadRequired || (id === "questions" && p.openQuestionsReadOnly)) return;
   const [title, fields] = sections[id];
   editor = { project: pid, revision: p.revision, id, fields, originals: {}, questions: [], nextActionTouched: false };
   let controls = "";
@@ -607,7 +618,7 @@ function freezeEditor(locked) {
   });
 }
 async function submitSection() {
-  if (saving || loading || !editor || editor.reloadRequired) return;
+  if (saving || loading || reviewReloadRequired || !editor || editor.reloadRequired) return;
   const patch = editorPatch();
   if (!Object.keys(patch).length) {
     editor = null;
@@ -657,6 +668,7 @@ async function submitSection() {
   }
 }
 function modal(op) {
+  if (loading || saving || reviewReloadRequired) return;
   const s = op === "edit" ? current() : null;
   const input = (name, label, value = "", type = "text") =>
     `<label>${label}<input required type="${type}" name="${name}" value="${esc(value)}"></label>`;
@@ -742,7 +754,7 @@ document.onchange = (e) => {
 };
 document.onsubmit = async (e) => {
   e.preventDefault();
-  if (saving || loading) return;
+  if (saving || loading || reviewReloadRequired) return;
   if (e.target.id === "section-editor") return submitSection();
   const op = e.target.id,
     d = Object.fromEntries(new FormData(e.target));

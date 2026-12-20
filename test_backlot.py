@@ -593,7 +593,7 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
         records = [b.public("test", p)[0] for p in (pending, approved, edited)]
         script = r"""
 const fs = require("node:fs"), vm = require("node:vm");
-const records = JSON.parse(fs.readFileSync(0, "utf8"));
+const {records, whitespaceCases} = JSON.parse(fs.readFileSync(0, "utf8"));
 let server = records[0], deadline, writes = [], complete;
 const nodes = new Map(), dialog = {
   open: false, showModal() { this.open = true; }, close() { this.open = false; },
@@ -607,7 +607,7 @@ const document = {
   }, querySelectorAll() { return []; },
 };
 const context = vm.createContext({
-  document, window: {}, records, AbortController, TextEncoder,
+  document, window: {}, records, whitespaceCases, AbortController, TextEncoder,
   writes, revert: () => { server = records[2]; },
   expire: () => deadline(), finish: () => complete({ok:true,json:async () => records[1]}),
   fetch: async (url, options) => {
@@ -629,6 +629,15 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
       const assert = (condition, message) => { if (!condition) throw Error(message); };
       const click = a => document.onclick({target:{closest:() => ({dataset:{a}})}});
       assert($("main").innerHTML.includes("In Review"), "missing status");
+      for (const [text, expected] of whitespaceCases) {
+        const creative = Object.fromEntries(creativeKeys.map(key => [key, key === "brief" ? text : ""]));
+        assert(hasCreative(creative) === expected, "different nonblank semantics for " + JSON.stringify(text));
+        const submitted = {...records[0], ...creative,
+          briefReview: {...records[0].briefReview, submission: creative}};
+        let valid = true;
+        try { validateReview(submitted); } catch (_) { valid = false; }
+        assert(valid === expected, "different submitted copy validation");
+      }
       await click("brief-review-inspect");
       assert($("dialog").open && $("dialog").innerHTML.includes("FULL END") &&
         $("dialog").innerHTML.includes("&lt;literal&gt;"), "inspection omitted literal full text");
@@ -645,6 +654,18 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
       assert(reviewReloadRequired && !saving && p.revision === 1, "uncertain result not blocked");
       await click("brief-review-inspect");
       assert(writes.length === 1 && !$("dialog").open, "uncertain result allows another decision");
+      await click("section-concept");
+      await click("new");
+      assert(!$("dialog").open && !editor, "uncertain result allows editing");
+      await click("tab0");
+      assert($("main").innerHTML.includes("Reload the project before making changes"), "warning lost outside Brief");
+      await click("add");
+      await save("note", {note:"blocked"});
+      await document.onsubmit({preventDefault(){}, target:{id:"new"}});
+      assert(writes.length === 1 && !$("dialog").open, "uncertain result allows mutation");
+      await load("other");
+      assert(pid === "test" && reviewReloadRequired, "switch bypassed pending reload");
+      await click("tab2");
       finish();
       await Promise.resolve();
       assert(p.revision === 1, "delayed reply installed");
@@ -659,7 +680,12 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
 """
         result = subprocess.run(
             ["node", "-e", script, str(b.ROOT / "web/app.js")],
-            input=json.dumps(records).encode(), capture_output=True, timeout=10)
+            input=json.dumps({
+                "records": records,
+                "whitespaceCases": [(value, b.nonblank({"brief": value})) for value in
+                                    ("", "\ufeff", "\u0085", "\u001c\u001d\u001e\u001f",
+                                     "\u2000\u3000", " \r\n", "\u200b", "\u0085text", "𐐀")],
+            }).encode(), capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr.decode())
 
     def test_studio_brief_reading_and_local_navigation(self):
@@ -819,6 +845,31 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
         self.assertEqual(sum(p.returncode == 0 for p in processes), 1)
         winner = next(i for i, p in enumerate(processes) if p.returncode == 0)
         self.assertEqual(b.load("test")["brief"], str(winner))
+
+    def test_competing_approval_processes(self):
+        self.assertEqual(self.cli("brief", "submit", "test", "--revision", "0").returncode, 0)
+        script = ("import backlot as b; from pathlib import Path; import sys; "
+                  "b.PROJECTS=Path(sys.argv.pop(1)); print('ready', flush=True); "
+                  "sys.stdin.readline(); sys.exit(b.main())")
+        args = [sys.executable, "-c", script, str(self.root), "brief", "approve",
+                "test", "--revision", "1"]
+        processes = [subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE) for _ in range(2)]
+        for process in processes:
+            self.assertEqual(process.stdout.readline(), b"ready\n")
+        for process in processes:
+            process.stdin.write(b"start\n")
+            process.stdin.close()
+        for process in processes:
+            process.wait(timeout=5)
+            process.stdout.close()
+            process.stderr.close()
+        self.assertEqual(sum(process.returncode == 0 for process in processes), 1)
+        saved = b.load("test")
+        self.assertEqual(saved["revision"], 2)
+        self.assertEqual(saved["briefReview"]["status"], "approved")
+        self.assertEqual(saved["briefReview"]["approvals"],
+                         [{"number": 1, "revision": 2, "creative": b.creative_copy(saved)}])
 
     def test_attach_race(self):
         b.mutate("test", lambda p: p["shots"].append(b.shot("01", "A", 24, "")))
