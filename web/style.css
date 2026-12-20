@@ -509,7 +509,7 @@ output {
   min-width: 0;
   margin: 0;
 }
-@media (max-width: 900px) {
+@media (max-width: 900px), (max-width: 1024px) and (orientation: portrait) {
   .brief-opening {
     display: block;
   }
