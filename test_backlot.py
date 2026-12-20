@@ -565,6 +565,11 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
       project.nextActionExplicit = true;
       await load("test");
       assert(!html().includes("Suggested next action") && html().indexOf("working-action") < html().indexOf("working-questions"), "explicit default should lead working area");
+      project.nextActionExplicit = false;
+      project.nextAction = "  Plan the first shot.  ";
+      await load("test");
+      assert(!html().includes("Suggested next action") && html().includes("  Plan the first shot.  ") &&
+        html().indexOf("working-action") < html().indexOf("working-questions"), "padded saved action treated as a default");
       project.openQuestions = ["[Legacy non-text question]", " ", "Another"];
       project.openQuestionsReadOnly = true;
       await load("test");

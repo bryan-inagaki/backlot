@@ -336,20 +336,21 @@ function workingArea() {
   const legacy = p.openQuestionsReadOnly;
   const action = p.nextAction.trim();
   const isDefault = !p.nextActionExplicit &&
-    ["Plan the first shot.", "Review the shot list and reference coverage."].includes(action);
+    ["Plan the first shot.", "Review the shot list and reference coverage."].includes(p.nextAction);
   const actionLabel = isDefault ? "Suggested next action" : "Next action";
   let questionContent = "<p class='muted'>No open questions recorded.</p>";
   if (legacy) {
     questionContent = "<p>Legacy non-text questions are read-only. Other sections can still be edited.</p>" +
       questionList(p.openQuestions);
   } else if (questions.length) {
-    questionContent = `<p class="question-count" id="question-count">${questionIndex + 1} / ${questions.length}</p>
-      <p class="focused-question" id="focused-question" aria-live="polite">${esc(questions[questionIndex])}</p>
+    questionContent = `<p class="focused-question" id="focused-question" aria-live="polite">${esc(questions[questionIndex])}</p>
+      <div class="question-controls">
       ${questions.length > 1 ? '<div class="row question-nav"><button data-a="browse-prev" aria-label="Previous question">←</button><button data-a="browse-next" aria-label="Next question">→</button></div>' : ""}
-      <details><summary>All questions</summary>${questionList(p.openQuestions)}</details>`;
+      <details><summary>All questions</summary>${questionList(p.openQuestions)}</details></div>`;
   }
   const questionBlock = `<div class="working-questions"><div class="row spread"><h2>Open questions</h2>
-    ${legacy ? "" : editSection("questions")}</div>${questionContent}</div>`;
+    <div class="row">${questions.length && !legacy ? `<span class="question-count" id="question-count">${questionIndex + 1} / ${questions.length}</span>` : ""}
+    ${legacy ? "" : editSection("questions")}</div></div>${questionContent}</div>`;
   const actionBlock = `<div class="working-action"><div class="row spread"><h2>${actionLabel}</h2>${editSection("action")}</div>
     <p class="${action && !isDefault && !questions.length ? "focused-question" : "muted"}">${action ? esc(p.nextAction) : "No next action recorded."}</p></div>`;
   return '<div class="brief-working">' +
@@ -388,8 +389,8 @@ function brief() {
     ? '<a target="_blank" href="' + esc(x.path) + '"><img src="' + esc(x.path) + '" alt="">' + esc(x.label) + '</a>'
     : '<p>' + esc(x.label) + '</p>').join("") || "<p>No references recorded.</p>";
   return `<div class="brief-page"><div class="brief-opening"><div class="brief-lead">
-    <p class="brief-eyebrow">Creative brief</p><h1>${esc(p.title)}</h1>
-    <p class="brief-meta">${duration(delivery.targetFrames)} · ${esc(delivery.fps)} fps · ${format}</p>
+    <div class="row brief-kicker"><p class="brief-eyebrow">Creative brief</p><p class="brief-meta">${duration(delivery.targetFrames)} · ${esc(delivery.fps)} fps · ${format}</p></div>
+    <h1>${esc(p.title)}</h1>
     <div class="row spread"><h2>Concept</h2>${editSection("concept")}</div>${treatment}
     ${p.desiredEmotionalResponse.trim() ? `<div class="row spread"><h2>Intended feeling</h2>${editSection("intent")}</div><p class="brief-feeling">${esc(p.desiredEmotionalResponse)}</p>` : ""}
     </div>${workingArea()}</div>
