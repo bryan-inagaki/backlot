@@ -619,7 +619,7 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
         script = r"""
 const fs = require("node:fs"), vm = require("node:vm");
 const {records, whitespaceCases} = JSON.parse(fs.readFileSync(0, "utf8"));
-let server = records[0], deadline, writes = [], complete;
+let server = records[0], deadline, writes = [], reads = [], complete;
 const nodes = new Map(), dialog = {
   open: false, showModal() { this.open = true; }, close() { this.open = false; },
   querySelectorAll() { return []; },
@@ -633,13 +633,23 @@ const document = {
 };
 const context = vm.createContext({
   document, window: {}, records, whitespaceCases, AbortController, TextEncoder,
-  writes, breakReload: () => { server = {...records[0], briefReview: null}; },
+  writes, reads, breakReload: () => { server = {...records[0], briefReview: null}; },
   revert: () => { server = records[2]; },
   expire: () => deadline(), finish: () => complete({ok:true,json:async () => records[1]}),
   fetch: async (url, options) => {
     if (url === "/projects") return {ok: true, json: async () => [{id:"test",title:"Test"}, {id:"other",title:"Other"}]};
-    if (url === "/project/test") return {ok: true, json: async () => server};
-    if (url === "/project/other") return {ok: true, json: async () => ({...records[2], title:"Other"})};
+    if (url === "/project/test") {
+      reads.push(url);
+      return {ok: true, json: async () => server};
+    }
+    if (url === "/project/missing") {
+      reads.push(url);
+      return {ok: false, json: async () => ({error:"Missing project"})};
+    }
+    if (url === "/project/other") {
+      reads.push(url);
+      return {ok: true, json: async () => ({...records[2], title:"Other"})};
+    }
     if (url === "/save") {
       writes.push(JSON.parse(options.body));
       return new Promise(resolve => { complete = resolve; });
@@ -691,9 +701,17 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
       await document.onsubmit({preventDefault(){}, target:{id:"new"}});
       assert(writes.length === 1 && !$("dialog").open, "uncertain result allows mutation");
       breakReload();
+      reads.length = 0;
+      await load("missing");
+      assert(reads.join(",") === "/project/test,/project/missing",
+        "immediate switch did not first attempt recovery");
+      assert(pid === "test" && reviewReloadRequired, "failed switch cleared mutation lockout");
       await load("test");
       assert(pid === "test" && reviewReloadRequired, "failed reload cleared mutation lockout");
+      reads.length = 0;
       await load("other");
+      assert(reads.join(",") === "/project/test,/project/other",
+        "switch did not reread the uncertain project before loading another");
       assert(pid === "other" && !reviewReloadRequired && p.title === "Other",
         "unrecoverable reload prevented healthy project access");
       finish();

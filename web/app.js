@@ -159,6 +159,17 @@ async function load(id) {
   try {
     list = await api("/projects");
     const next = id || list[0]?.id;
+    if (reviewReloadRequired && next !== pid) {
+      if (sequence !== loadSequence) return;
+      // Resolve the affected project's uncertain decision before leaving it.
+      // A failed recovery read must not prevent access to a healthy project.
+      try {
+        validateProject(await api("/project/" + encodeURIComponent(pid)));
+      } catch (err) {
+        if (sequence === loadSequence) notify("Could not reload the prior project. " + err.message);
+      }
+      if (sequence !== loadSequence) return;
+    }
     const project = next ? await api("/project/" + encodeURIComponent(next)) : null;
     if (sequence !== loadSequence) return;
     const projectOptions = options(list, next, (x) => x.title);
