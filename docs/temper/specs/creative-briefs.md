@@ -1,63 +1,46 @@
 # Creative briefs
 
-**Owns:** Creative discovery, brief storage, studio editing and brief approval in the shared Backlot application.
-**Paths:** `backlot.py`, `test_backlot.py`, `web/**`, `.agents/skills/backlot/**`, `README.md`
+**Owns:** Structured brief data, local brief commands and compatible project saves.
+**Paths:** `backlot.py`, `test_backlot.py`, `web/app.js`, `.agents/skills/backlot/assets/project.json`, `README.md`
 
-## Phase 1 of v0.2
+## Structured brief and CLI (#6)
 
-Epic #2 and subissues #6–#9. A filmmaker can start with a sentence, work through unanswered questions, approve a direction and revisit it in a later session without any media.
+First increment of [Epic #2](../creative-briefs-roadmap.md). Only #6 closes here. A filmmaker can capture an idea, revise it locally without media and resume from the saved decisions.
 
-### Shared project record (#6)
+### Record
 
-Keep one local project.json. The existing brief string holds the concept or original treatment verbatim. Add optional plain-text fields for intent, audience, desired emotional response, story beats, characters and subjects, locations, visual style, cinematography, lighting, sound, music, dialogue, duration goal, aspect ratio, delivery requirements, constraints and exclusions. Show the actual delivery settings separately. Creative goals do not change the timeline, frame rate, target frames or exports. Keep the existing ordered openQuestions list and nextAction as editable working notes.
+Keep one local project.json. The existing brief string holds the concept or original treatment verbatim. Add optional plain-text fields for intent, audience, desired emotional response, story beats, characters and subjects, locations, visual style, cinematography, lighting, sound, music, dialogue, duration goal, aspect ratio, delivery requirements, constraints and exclusions. Report actual delivery settings separately on CLI reads. Creative goals do not change the timeline, frame rate, target frames or exports. Keep the existing ordered openQuestions list and nextAction as editable working notes.
 
-Missing new fields mean empty text, Draft and no previous approvals. Reading an old project leaves it untouched. Saving preserves unknown fields, legacy continuity lines, reference links even without IDs, project stage, shots, take and audio selections and exports. Preserve the existing continuity editor. Do not infer approval from existing media, status or project history. Report malformed brief data without silently clearing or repairing it.
+Keep the existing project format with additive fields. New projects start with empty optional creative values. Missing optional fields on old projects read as empty without rewriting the file. Use empty working notes when absent and revision zero when absent. Preserve unknown fields at every level, existing continuity, references with or without IDs, stage, shots, selections, mixes, exports and history. No bulk migration. Retain the existing studio concept and continuity editor and its save format. Editing there must leave structured fields intact.
 
-Questions are individual strings, including any embedded line breaks. Keep their order and boundaries. Preserve unfamiliar legacy entries unchanged, show them read-only with a warning and allow editing other fields. Never coerce them to text on save.
+Questions are ordered strings with embedded line breaks preserved. If a legacy list contains non-string entries, preserve the whole list, warn on read and refuse list replacement while allowing other edits. Reject malformed known brief fields with a useful error, without coercion or silent repairs.
 
-### Discovery in Codex (#7)
+Limit studio work to compatibility. Compare each existing editor control against its initial displayed value. When unchanged, submit its original stored value, including leading line breaks, CRLF and continuity entry boundaries. Adding the first shot may replace the automatic “Plan the first shot.” prompt or an absent next action. Preserve any user-saved next action, including an explicit empty value. Track explicit updates separately so even an edited value identical to the prompt survives.
 
-Read the current record first. Extract what the filmmaker already supplied. Ask focused questions about consequential gaps, offer alternatives when useful and distinguish suggestions from confirmed decisions. Leave unknowns blank. Do not force completion of a questionnaire. Record unresolved questions and a concrete next action. On resume, summarize the current direction, review state, outstanding questions and next step. Ask again only when information conflicts or circumstances change.
+### Local commands
 
-Use documented local commands for reading, editing and reviewing the brief, with the same validation and transitions as the studio. A request to draft or save is never permission to approve. Show the saved version for review and require an explicit decision on that version. Never replay approval after a conflict.
+Document and support these commands alongside the existing CLI.
 
-### Studio (#8)
+- `python3 backlot.py brief show PROJECT` prints JSON containing the project revision, concept, optional fields, working notes and actual delivery settings. Document the editable keys. Exclude unrelated project data, media paths and history. Send warnings to stderr.
+- `python3 backlot.py brief update PROJECT --revision N` reads one UTF-8 JSON object from stdin with only changed editable keys. Replace supplied text or the entire questions list. Empty strings or an empty list clear values. Keep omitted values byte-for-byte in decoded text, including whitespace and Unicode. Never interpret text as commands. Return the new revision as JSON.
 
-The Brief view works before the first shot. Show the current content in readable groups, status, delivery settings, questions and next action. Allow partial edits, clearing fields, saving and cancelling. Clearly distinguish unsaved work from saved content. Keep review controls separate from editing. Show previous approvals read-only in order and identify the latest one. Render user text literally, including markup and line breaks. Keep existing reference and continuity access.
+Reject empty patches, invalid JSON, duplicate or unknown keys, wrong types, invalid revisions, attempts to write protected fields and payloads over 65,536 bytes including whitespace. Bound the read. Preserve existing oversized values on unrelated edits. Explain how to submit a smaller patch. Errors return nonzero and actionable diagnostics without printing the payload. Validate project IDs using the existing project boundary. Keep server origin, loopback, media masking and request limits intact. No new HTTP endpoint or media operations.
 
-### Decisions (#9)
+### Persistence
 
-| Current state | Action | Result |
-|---|---|---|
-| Draft | Submit saved creative content for review | In Review |
-| In Review | Explicitly approve the reviewed version | Approved with a new numbered snapshot |
-| In Review | Request changes | Draft |
-| In Review or Approved | Change any creative field, including the concept or a delivery goal | Draft with earlier approvals intact |
+Require the current revision on brief updates and existing studio saves. Under one bounded cross-process write lock per project, reread the latest project, validate, apply the change, advance revision once and atomically replace the file. Include studio mutations and existing link and attach writes in the same protocol, preserving their CLI syntax. Avoid holding a lock during external media processing. Revalidate against the latest project at commit. Stale edits must fail and direct the user to reread before trying again. Invalid input, contention timeout or failure before replacement leaves the committed record unchanged. After interruption, a read returns the whole old or new record and further writes remain possible. Document unsupported concurrent manual edits.
 
-Allow editing in Draft. Require at least one non-whitespace creative value to submit or approve. No individual section is required. Open questions do not block approval. Reject other transitions, repeated approvals and approval of unsaved edits. An identical save, changes solely to working notes, continuity or unrelated project operations leave the state unchanged. Reverting a change never restores approval automatically. Each snapshot contains the complete approved creative content and its project revision. Keep all snapshots immutable through supported operations. Only server-side transition logic may append them. Never accept client-supplied status or history through an edit.
+Stored and submitted revisions must be nonnegative integers. Reject booleans, floats and strings in JSON. Only an absent stored revision defaults to zero. Validate before comparing or writing.
 
-Legacy defaults apply to absent creative fields and wholly absent review metadata only. Store the content submitted for review. On every read and before every mutation compare all creative values with the submission for In Review or latest snapshot for Approved. On mismatch show Draft with a warning, preserve valid history and require resubmission. Persist the reset on the next successful save. Missing or malformed required review metadata, including Approved without a valid snapshot, blocks approval and modification with a repair message. Never display an unverified approval. The skill must use the shared brief commands even offline. Direct brief edits outside those commands are unsupported.
-
-### Save and recovery
-
-Both interfaces check the expected project revision and serialize read, validation and atomic replacement across processes, including existing CLI writers. Increment revision once per successful mutation. A stale request, invalid input, unsupported transition, lock timeout or failed write leaves the prior file intact. Return actionable errors. Preserve unsaved studio text on failure and offer explicit reload or copying before discarding it. On uncertain response, reread before retrying. Bound lock waits and studio requests. Document that manual file edits while writers are active are unsupported.
-
-Keep the loopback, origin, media masking and request protections. Retain the 65,536-byte JSON request limit on both brief interfaces. Validate the encoded request before saving, explain oversize errors and allow editing smaller portions independently. Keep snapshot history out of edit requests. No secrets, uploads, provider calls or rendering. Treat project text as data. Brief approval has no effect on storyboard or take decisions and grants no production permission.
-
-Expected revision is required for studio changes and Codex brief mutations. Keep existing link and attach command syntax unchanged. They read the latest record under the same write lock. For new local projects, publish the initialized folder only when complete, without overwriting an existing project. An interrupted creation must allow a retry when unpublished, or show the complete project if already published.
-
-Send only changed fields. When a single field exceeds the request budget, retain the original on disk and allow other fields to be edited. Explain how to submit a shorter version or put distinct parts in separate sections. Never truncate or summarize silently.
+When preparing an attachment outside the lock, use a unique thumbnail per attempt. A losing concurrent attach or failed save must never overwrite or remove a committed thumbnail. Test two different sources racing for one take ID and verify that only the winner's media and thumbnail are linked.
 
 **Must do:**
 
-- Demonstrate discovery from one sentence and a supplied treatment, then resume each without losing decisions or proposing invented answers.
-- Round-trip partial and complete briefs between Codex and studio, including Unicode, multiline text and explicit clearing. Preserve old projects and their selections.
-- Exercise each transition, two approval cycles, retained snapshots, unchanged saves and refused shortcuts through both interfaces.
-- Verify stale concurrent saves, malformed and oversized requests, interrupted writes and recovery without lost committed data. Existing review tests still pass.
-- Document the workflow and its limits with examples that require no media or paid service.
+- Round-trip a partial and a complete brief with every section, multiline questions, Unicode and explicit clearing using documented CLI examples without media.
+- Read a legacy project unchanged. Alternate CLI and existing studio edits while preserving working notes, unfamiliar data and editorial selections.
+- Test stale and concurrent writers, invalid data, request boundaries, lock timeout and interrupted saves without losing committed changes. Existing review tests pass.
 
 **May miss:**
 
-- Automatic analysis of treatments, simultaneous collaborative editing, snapshot restoration and visual comparisons.
-- Submitting a single text value larger than the JSON request budget and editing non-text legacy questions.
-- Reference management, structured continuity, shot planning and storyboard approval belong to subsequent phases.
+- Guided discovery and the structured studio editor (#7 and #8), plus approval states, snapshots and review controls (#9).
+- Editing non-text legacy questions, sending a single oversized field, changing project creation recovery and coordinating manual file edits.
