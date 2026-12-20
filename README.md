@@ -14,7 +14,7 @@ Open [Backlot](http://127.0.0.1:4270) while the server is running. Stop it with 
 
 - **Shots** opens the selected take. Switch between revisions, storyboard and previs. Approve a take, then select it. Marking that take as rejected or needing work clears its selection. Notes stay with the shot and identify the take when applicable. Times are minutes, seconds and frames. The end frame is exclusive.
 - **Film & sound** plays existing files. Changing a dropdown auditions a version. Select a mix to save the preference. Choose embedded audio to hear the export itself. Separate audio playback is approximate and starts at film time zero. Changes to the shot list never rewrite existing exports.
-- **Brief** keeps the concept, references and continuity notes together.
+- **Brief** opens first for projects with no shots. Read the concept, explore open questions and keep the saved next action, references and continuity notes within reach.
 - **＋** creates a project. Pick a unique lowercase folder ID. Add shots in order with frame counts, action and camera directions.
 
 ## Work with Codex
@@ -85,6 +85,13 @@ one section at a time. Save sends only that section's changed values. Cancel
 discards local edits. After a failed save, copy the draft and reload the project
 before reconciling. Keep each request within 65,536 UTF-8 bytes, including the
 JSON envelope in the studio.
+
+The brief leads with your concept and intended feeling. Use **Read full
+treatment** when the concept is long. Browse open questions with the arrows
+or expand **All questions**; neither action edits the brief. A saved next
+action appears beside the questions, with automatic prompts labelled as
+suggestions. Each editable section retains a local Edit button. Shots and
+Film & sound remain available in the navigation.
 
 **One-line idea.** “An amateur racer drives through the night.” Ask what the
 audience should feel and which visible details need to stay consistent. If the

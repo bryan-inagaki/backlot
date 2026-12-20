@@ -19,7 +19,8 @@ let p,
   editor,
   loading = false,
   loadSequence = 0,
-  saving = false;
+  saving = false,
+  questionIndex = 0;
 const find = (a, id) => a.find((x) => x.id === id),
   current = () => p.shots[index],
   chosen = (s) => find(s.takes, s.selected) || s.takes.at(-1);
@@ -52,7 +53,7 @@ function notify(msg) {
   timer = setTimeout(() => ($("output").hidden = true), 4200);
 }
 async function api(url, data) {
-  const controller = data ? new AbortController() : null;
+  const controller = new AbortController();
   let timeout;
   try {
     const request = (async () => {
@@ -61,16 +62,17 @@ async function api(url, data) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(data),
         signal: controller.signal,
-      } : {});
+      } : { signal: controller.signal });
       const json = await r.json();
       if (!r.ok) throw Error(json.error);
       return json;
     })();
-    if (!data) return await request;
     return await Promise.race([request, new Promise((_, reject) => {
       timeout = setTimeout(() => {
         controller.abort();
-        reject(Error("Save timed out. The server may have saved the change. Reload before retrying."));
+        reject(Error(data
+          ? "Save timed out. The server may have saved the change. Reload before retrying."
+          : "Load timed out. Try loading the project again."));
       }, 10000);
     })]);
   } finally {
@@ -97,12 +99,13 @@ function validateProject(project) {
 }
 function installProject(project, newProject) {
   validateProject(project);
-  const previous = { p, pid, index, tab, mode, tid, film, mix };
+  const previous = { p, pid, index, tab, mode, tid, film, mix, questionIndex };
   try {
     p = project;
+    questionIndex = 0;
     if (newProject !== undefined) {
       pid = newProject;
-      tab = 0;
+      if (newProject !== previous.pid) tab = p.shots.length ? 0 : 2;
       film = p.selectedExport || p.exports[0]?.id;
       mix = p.audio.selectedMix || "";
       jump(pid === "summit-point" && p.shots.length >= 15 ? 14 : 0);
@@ -110,7 +113,7 @@ function installProject(project, newProject) {
       render();
     }
   } catch (err) {
-    ({ p, pid, index, tab, mode, tid, film, mix } = previous);
+    ({ p, pid, index, tab, mode, tid, film, mix, questionIndex } = previous);
     if (p) render();
     throw err;
   }
@@ -197,7 +200,7 @@ function render() {
     Object.values(p.bumpers || {}).reduce((a, b) => a + b, 0);
   const count = p.shots.filter((s) => s.selected).length;
   const content =
-    `<div class="row spread intro"><h1>${esc(p.title)}</h1><div class="stats">${count} / ${p.shots.length} selected　 ·　 ${p.delivery.fps} fps　 ·　 ${clock(total)} ${total === p.delivery.targetFrames ? "" : " / " + clock(p.delivery.targetFrames)}</div></div>` +
+    (tab === 2 ? "" : `<div class="row spread intro"><h1>${esc(p.title)}</h1><div class="stats">${count} / ${p.shots.length} selected　 ·　 ${p.delivery.fps} fps　 ·　 ${clock(total)} ${total === p.delivery.targetFrames ? "" : " / " + clock(p.delivery.targetFrames)}</div></div>`) +
     [shots, screening, brief][tab]();
   document.querySelectorAll("video,audio").forEach((el) => el.pause());
   document.title = p.title + " · Backlot";
@@ -319,24 +322,82 @@ const sections = {
   constraints: ["Constraints", { constraints: "Constraints", exclusions: "Exclusions" }],
   continuity: ["Continuity", { continuity: "Continuity" }],
 };
-function brief() {
-  const cards = Object.entries(sections).map(([id, [title, fields]]) => {
-    const readonly = id === "questions" && p.openQuestionsReadOnly;
-    const content = Object.entries(fields).map(([key, label]) => {
-      const value = p[key];
-      return (Object.keys(fields).length > 1 ? "<strong>" + label + "</strong>" : "") +
-        (Array.isArray(value)
-          ? value.map(x => "<p>" + esc(x) + "</p>").join("") || "<p>None recorded.</p>"
-          : "<p>" + (value ? esc(value) : "Not recorded.") + "</p>");
-    }).join("");
-    return '<section class="brief-card"><div class="row spread"><h3>' + title + '</h3>' +
-      (readonly ? "" : btn("section-" + id, "Edit", "plain")) + '</div>' +
-      (readonly ? "<p>Legacy non-text questions are read-only. Other sections can still be edited.</p>" : "") +
-      content + "</section>";
+function editSection(id) {
+  return `<button data-a="section-${id}" class="plain" aria-label="Edit ${sections[id][0]}">Edit</button>`;
+}
+function availableQuestions() {
+  return p.openQuestions.filter(q => q.trim());
+}
+function questionList(questions) {
+  return "<ol>" + questions.map(q => "<li><p>" + esc(q) + "</p></li>").join("") + "</ol>";
+}
+function workingArea() {
+  const questions = availableQuestions();
+  const legacy = p.openQuestionsReadOnly;
+  const action = p.nextAction.trim();
+  const isDefault = !p.nextActionExplicit &&
+    ["Plan the first shot.", "Review the shot list and reference coverage."].includes(action);
+  const actionLabel = isDefault ? "Suggested next action" : "Next action";
+  let questionContent = "<p class='muted'>No open questions recorded.</p>";
+  if (legacy) {
+    questionContent = "<p>Legacy non-text questions are read-only. Other sections can still be edited.</p>" +
+      questionList(p.openQuestions);
+  } else if (questions.length) {
+    questionContent = `<p class="question-count" id="question-count">${questionIndex + 1} / ${questions.length}</p>
+      <p class="focused-question" id="focused-question" aria-live="polite">${esc(questions[questionIndex])}</p>
+      ${questions.length > 1 ? '<div class="row question-nav"><button data-a="browse-prev" aria-label="Previous question">←</button><button data-a="browse-next" aria-label="Next question">→</button></div>' : ""}
+      <details><summary>All questions</summary>${questionList(p.openQuestions)}</details>`;
+  }
+  const questionBlock = `<div class="working-questions"><div class="row spread"><h2>Open questions</h2>
+    ${legacy ? "" : editSection("questions")}</div>${questionContent}</div>`;
+  const actionBlock = `<div class="working-action"><div class="row spread"><h2>${actionLabel}</h2>${editSection("action")}</div>
+    <p class="${action && !isDefault && !questions.length ? "focused-question" : "muted"}">${action ? esc(p.nextAction) : "No next action recorded."}</p></div>`;
+  return '<div class="brief-working">' +
+    (questions.length || legacy || !action || isDefault ? questionBlock + actionBlock : actionBlock + questionBlock) + '</div>';
+}
+function browseQuestion(delta) {
+  if (p.openQuestionsReadOnly) return;
+  const questions = availableQuestions();
+  if (!questions.length) return;
+  questionIndex = (questionIndex + delta + questions.length) % questions.length;
+  $("#focused-question").textContent = questions[questionIndex];
+  $("#question-count").textContent = (questionIndex + 1) + " / " + questions.length;
+}
+function briefSection(id) {
+  const [title, fields] = sections[id];
+  const content = Object.entries(fields).filter(([key]) =>
+    key !== "desiredEmotionalResponse" && (Array.isArray(p[key]) ? p[key].length : p[key].trim())).map(([key, label]) => {
+    const value = p[key];
+    return (Object.keys(fields).length > 1 ? "<strong>" + label + "</strong>" : "") +
+      (Array.isArray(value)
+        ? value.map(x => "<p>" + esc(x) + "</p>").join("")
+        : "<p>" + esc(value) + "</p>");
   }).join("");
-  return '<div class="brief-grid">' + cards + '</div><section class="brief-extra"><h3>Actual delivery</h3><p>Target · ' +
-    clock(p.delivery.targetFrames) + ' at ' + p.delivery.fps + ' fps · ' + (p.delivery.width && p.delivery.height ? esc(p.delivery.width) + ' × ' + esc(p.delivery.height) : 'Resolution unset') + '</p><hr><h3>References</h3><div class="refs">' +
-    p.references.map(x => x.path ? '<a target="_blank" href="' + esc(x.path) + '"><img src="' + esc(x.path) + '" alt="">' + esc(x.label) + '</a>' : '<p>' + esc(x.label) + '</p>').join("") + "</div></section>";
+  const prompt = id === "intent" ? "Add audience or intent." : "Not recorded.";
+  return `<section class="brief-section"><div class="row spread"><h3>${title}</h3>${editSection(id)}</div><div>${content || "<p>" + prompt + "</p>"}</div></section>`;
+}
+function brief() {
+  const delivery = p.delivery;
+  const format = delivery.width && delivery.height ? esc(delivery.width) + " × " + esc(delivery.height) : "Resolution unset";
+  const concept = p.brief.trim() ? p.brief : "";
+  const long = concept.length > 550 || concept.split("\n").length > 8;
+  const treatment = long
+    ? `<div class="treatment"><p class="concept-text treatment-preview">${esc(concept.split("\n").slice(0, 8).join("\n").slice(0, 550))}…</p><details><summary>Read full treatment</summary><p class="concept-text">${esc(concept)}</p></details></div>`
+    : `<p class="concept-text">${esc(concept || "Start with a sentence about your film.")}</p>`;
+  const references = p.references.map(x => x.path
+    ? '<a target="_blank" href="' + esc(x.path) + '"><img src="' + esc(x.path) + '" alt="">' + esc(x.label) + '</a>'
+    : '<p>' + esc(x.label) + '</p>').join("") || "<p>No references recorded.</p>";
+  return `<div class="brief-page"><div class="brief-opening"><div class="brief-lead">
+    <p class="brief-eyebrow">Creative brief</p><h1>${esc(p.title)}</h1>
+    <p class="brief-meta">${duration(delivery.targetFrames)} · ${esc(delivery.fps)} fps · ${format}</p>
+    <div class="row spread"><h2>Concept</h2>${editSection("concept")}</div>${treatment}
+    ${p.desiredEmotionalResponse.trim() ? `<div class="row spread"><h2>Intended feeling</h2>${editSection("intent")}</div><p class="brief-feeling">${esc(p.desiredEmotionalResponse)}</p>` : ""}
+    </div>${workingArea()}</div>
+    ${["intent", "story", "image", "sound", "constraints", "continuity"].map(briefSection).join("")}
+    <section class="brief-section"><h3>References</h3><div class="refs">${references}</div></section>
+    ${briefSection("delivery")}
+    <section class="brief-section"><h3>Actual delivery</h3><p>Target · ${clock(delivery.targetFrames)} at ${esc(delivery.fps)} fps · ${format}</p></section>
+    </div>`;
 }
 function textArea(name, label, value) {
   // The extra newline protects a literal leading newline in HTML textareas.
@@ -495,7 +556,12 @@ document.onclick = async (e) => {
   }
   if (a.startsWith("section-")) return sectionModal(a.slice(8));
   if (["new", "edit", "add"].includes(a)) return modal(a);
-  if (a.startsWith("tab")) tab = +a.slice(3);
+  if (a === "browse-prev" || a === "browse-next") return browseQuestion(a === "browse-prev" ? -1 : 1);
+  if (a.startsWith("tab")) {
+    const next = +a.slice(3);
+    if (tab === 2 && next !== tab) questionIndex = 0;
+    tab = next;
+  }
   else if (a.startsWith("jump")) return jump(+a.slice(4));
   else if (["prev", "next"].includes(a))
     return jump(

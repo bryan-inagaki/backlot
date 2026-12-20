@@ -485,6 +485,109 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
         self.assertEqual(seventh["patch"], {"brief": "malformed response draft"})
         self.assertEqual(eighth["patch"], {"brief": "render failure draft"})
 
+    def test_studio_brief_reading_and_local_navigation(self):
+        project = b.load("test")
+        script = r"""
+const fs = require("node:fs"), vm = require("node:vm");
+const project = JSON.parse(fs.readFileSync(0, "utf8"));
+const nodes = new Map();
+const document = {
+  querySelector(key) {
+    if (!nodes.has(key)) nodes.set(key, {});
+    return nodes.get(key);
+  },
+  querySelectorAll() { return []; },
+};
+let deadline, writes = 0, hung = false, readingBody = false;
+const context = vm.createContext({
+  document, window: {}, project, AbortController, TextEncoder,
+  requests: () => writes,
+  setHung: value => { hung = value; readingBody = false; },
+  readingBody: () => readingBody,
+  expire: () => deadline(),
+  confirm: () => true,
+  fetch: async (url, options) => {
+    if (options.method === "POST") writes++;
+    if (url === "/projects") return {ok: true, json: async () => [{id:"test", title:"Test"}, {id:"shots", title:"Shots"}]};
+    if (url === "/project/test") return {ok: true, json: () => { readingBody = true; return hung ? new Promise(() => {}) : Promise.resolve(structuredClone(project)); }};
+    if (url === "/project/shots") return {ok: true, json: async () => ({...project, shots:[{id:"01",title:"First",frames:24,takes:[],notes:[]}]})};
+    throw Error(url);
+  },
+  setTimeout(callback, ms) { if (ms === 10000) deadline = callback; },
+  clearTimeout() {},
+});
+vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
+(async () => {
+  await new Promise(resolve => setImmediate(resolve));
+  await vm.runInContext(`
+    (async () => {
+      const click = a => document.onclick({target:{closest:() => ({dataset:{a}})}});
+      const assert = (test, message) => { if (!test) throw Error(message); };
+      const html = () => $("main").innerHTML;
+      assert(tab === 2 && !html().includes('class="stats"'), "empty film did not open Brief");
+      assert(html().includes("Suggested next action"), "default labelled as saved");
+      p.brief = "";
+      p.nextAction = "   ";
+      render();
+      assert(html().includes("Start with a sentence") && !html().includes("Suggested next action"), "blank brief");
+      project.brief = "<literal>" + "Long ".repeat(140) + "original finish";
+      project.desiredEmotionalResponse = "Relief";
+      project.openQuestions = [" ", "First <question>", "", "Last\\nquestion"];
+      project.nextAction = "Review the shot list and reference coverage.";
+      await load("test");
+      assert(html().includes("Read full treatment") && html().includes("original finish") &&
+        html().includes("&lt;literal&gt;") && !html().includes("<literal>"), "long literal treatment");
+      assert(html().split("Relief").length === 2, "repeated intended feeling");
+      assert(html().includes("1 / 2") && html().includes("First &lt;question&gt;") && html().includes("All questions"), "nonblank question focus");
+      const before = JSON.stringify(p);
+      await click("browse-next");
+      assert(questionIndex === 1 && $("#focused-question").textContent === "Last\\nquestion" && $("#question-count").textContent === "2 / 2", "next question");
+      await click("browse-prev");
+      await click("browse-prev");
+      assert(questionIndex === 1 && JSON.stringify(p) === before && requests() === 0, "local previous question");
+      setHung(true);
+      const pending = load("test");
+      while (!readingBody()) await Promise.resolve();
+      expire();
+      await pending;
+      assert(!loading && tab === 2 && questionIndex === 1 && JSON.stringify(p) === before, "hung reload lost focus");
+      setHung(false);
+      await load("test");
+      assert(tab === 2 && questionIndex === 0, "same project reload changed tab or focus");
+      await click("browse-next");
+      await click("tab0");
+      await click("tab2");
+      assert(questionIndex === 0, "leaving Brief did not reset question focus");
+      await click("browse-next");
+      installProject(p);
+      assert(questionIndex === 0, "installing save did not reset question focus");
+      project.openQuestions = ["", "   "];
+      project.nextActionExplicit = true;
+      await load("test");
+      assert(!html().includes("Suggested next action") && html().indexOf("working-action") < html().indexOf("working-questions"), "explicit default should lead working area");
+      project.openQuestions = ["[Legacy non-text question]", " ", "Another"];
+      project.openQuestionsReadOnly = true;
+      await load("test");
+      assert(html().includes("Legacy non-text questions are read-only") && html().includes("[Legacy non-text question]") &&
+        html().includes("Another") && !html().includes("question-count") && !html().includes("browse-next"), "mixed legacy display");
+      await load("shots");
+      assert(tab === 0 && html().includes("Shot list"), "film with shots did not open Shots");
+      await click("tab2");
+      await load("shots");
+      assert(tab === 2, "shot film reload left Brief");
+      assert(requests() === 0, "reading wrote project");
+    })()
+  `, context);
+  console.log("reading checks complete");
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+        result = subprocess.run(
+            ["node", "-e", script, str(b.ROOT / "web/app.js")],
+            input=json.dumps(project).encode(), capture_output=True, timeout=5,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self.assertEqual(result.stdout.decode().strip(), "reading checks complete")
+
     def test_invalid_and_limit(self):
         def run(payload, rev="0"):
             return self.cli("brief", "update", "test", "--revision", rev, payload=payload)
