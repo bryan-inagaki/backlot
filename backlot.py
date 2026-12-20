@@ -98,15 +98,73 @@ def expect_revision(p, value):
             "Project changed. Reread or refresh before saving.")
 
 
+def activity_record(p):
+    n = current_revision(p)
+    record = p.get("activity", {"baseline": n, "entries": []})
+    error = "Invalid project activity. Restore a valid project backup before continuing."
+    require(isinstance(record, dict) and set(record) == {"baseline", "entries"}, error)
+    baseline, entries = record["baseline"], record["entries"]
+    require(type(baseline) is int and 0 <= baseline <= n
+            and isinstance(entries, list) and len(entries) == n - baseline, error)
+    # Each operation has a closed set of details; arbitrary request or media fields
+    # must never become part of the activity log.
+    text = lambda v: isinstance(v, str)
+    optional_id = lambda v: v is None or text(v)
+    frames = lambda v: type(v) is int and v > 0
+    status = lambda v: v in STATES
+    def fields(allowed):
+        return lambda v: (isinstance(v, list) and all(text(x) and x in allowed for x in v)
+                          and len(v) == len(set(v)))
+    brief_fields = fields((*TEXT_FIELDS, "openQuestions", "continuity"))
+    schemas = {
+        "add": {"shot": text, "frames": frames},
+        "plan": {"shot": text, "previousFrames": frames, "frames": frames,
+                 "fields": fields(("title", "frames", "direction"))},
+        "note": {"shot": text, "take": optional_id, "note": text},
+        "review": {"shot": text, "take": text, "previousStatus": status,
+                   "status": status, "clearedSelection": optional_id},
+        "select": {"shot": text, "previous": optional_id, "selected": text},
+        "mix": {"previous": optional_id, "selected": text},
+        "export": {"previous": optional_id, "selected": text},
+        "attach": {"shot": text, "take": text, "status": lambda v: v == "unreviewed"},
+        "link": {"kind": lambda v: v in ("reference", "storyboard", "previs", "stem", "mix", "film"),
+                 "id": text},
+        "brief": {"fields": brief_fields},
+        "briefPatch": {"fields": brief_fields},
+        "briefReview": {"action": lambda v: v in ("submit", "request-changes", "approve")},
+    }
+    for expected, entry in enumerate(entries, baseline + 1):
+        require(isinstance(entry, dict) and type(entry.get("revision")) is int
+                and entry["revision"] == expected and text(entry.get("op"))
+                and entry["op"] in schemas, error)
+        schema = schemas[entry["op"]]
+        require(set(entry) == {"revision", "op", *schema}
+                and all(check(entry[key]) for key, check in schema.items()), error)
+    return record
+
+
+def changes(p, since):
+    brief_record(p)
+    n = current_revision(p)
+    require(revision(since) <= n, "Requested revision is in the future.")
+    record = activity_record(p)
+    return dict(revision=n, baseline=record["baseline"], complete=since >= record["baseline"],
+                entries=[entry for entry in record["entries"] if entry["revision"] > since])
+
+
 def mutate(pid, apply):
     with project_lock(pid):
         p = load(pid)
         n = current_revision(p)
+        activity = activity_record(p)
         record = brief_record(p)
         p["briefReview"] = record["briefReview"]
-        apply(p)
+        event = apply(p)
         p["revision"] = n + 1
         p["briefReview"], _ = review_record(p)
+        activity["entries"].append(dict(event, revision=n + 1))
+        p["activity"] = activity
+        activity_record(p)
         store(pid, p)
         return p
 
@@ -181,6 +239,7 @@ def review_brief(p, action, expected):
                                 approvals=[*record["approvals"], snapshot])
     else:
         raise ValueError("Review action unavailable. Reread the saved brief before deciding.")
+    return dict(op="briefReview", action=action)
 
 
 def update_brief(p, patch, expected):
@@ -199,6 +258,7 @@ def update_brief(p, patch, expected):
     p.update(patch)
     if "nextAction" in patch:
         p["nextActionExplicit"] = True
+    return dict(op="briefPatch", fields=list(patch))
 
 
 def unique_keys(pairs):
@@ -243,6 +303,7 @@ def fresh(title, brief, fps=24, seconds=60):
 
 def create(pid, p):
     folder(pid).mkdir(parents=True, exist_ok=False)
+    p.setdefault("activity", {"baseline": current_revision(p), "entries": []})
     store(pid, p)
 
 
@@ -257,7 +318,7 @@ def shot(uid, title, frames, direction):
         isinstance(title, str)
         and title.strip()
         and isinstance(direction, str)
-        and isinstance(frames, int)
+        and type(frames) is int
         and frames > 0,
         "Enter a shot title and positive frame count.",
     )
@@ -280,13 +341,14 @@ def change(p, data):
             "Review metadata is protected.")
     if op == "briefReview":
         require(set(data) == {"project", "revision", "op", "action"}, "Invalid review action payload.")
-        review_brief(p, data["action"], data["revision"])
-        return
+        return review_brief(p, data["action"], data["revision"])
+    event = dict(op=op)
     shots = p["shots"]
     if op == "add":
         uid = f"{len(shots) + 1:02}"
         require(not any(x["id"] == uid for x in shots), "Duplicate shot ID.")
         shots.append(shot(uid, data["title"], data["frames"], data["direction"]))
+        event.update(shot=uid, frames=shots[-1]["frames"])
         if p["stage"] == "discovery":
             p["stage"] = "planning"
             if len(shots) == 1 and not p.get("nextActionExplicit") and (
@@ -303,6 +365,7 @@ def change(p, data):
             p["continuity"] = patch["continuity"]
         else:
             update_brief(p, patch, data.get("revision"))
+        event["fields"] = list(patch)
     elif op == "brief":
         brief_record(p)
         require(
@@ -312,46 +375,54 @@ def change(p, data):
             "Invalid brief.",
         )
         p.update(brief=data["brief"], continuity=data["continuity"])
+        event["fields"] = ["brief", "continuity"]
     elif op == "mix":
+        previous = p["audio"].get("selectedMix")
         p["audio"]["selectedMix"] = pick(p["audio"]["mixes"], data["id"])["id"]
+        event.update(previous=previous, selected=p["audio"]["selectedMix"])
     elif op == "export":
         item = pick(p["exports"], data["id"])
         require(
             item["status"] != "rejected",
             "Rejected experiment. Retain it for comparison only.",
         )
+        event.update(previous=p.get("selectedExport"), selected=item["id"])
         p["selectedExport"] = item["id"]
     else:
         s = pick(shots, data["shot"])
+        event["shot"] = s["id"]
         if op == "plan":
             updated = shot(s["id"], data["title"], data["frames"], data["direction"])
-            for k in ("title", "frames", "direction"):
-                if data[k] != s[k]:
-                    s[k] = updated[k]
+            fields = [k for k in ("title", "frames", "direction") if updated[k] != s[k]]
+            event.update(previousFrames=s["frames"], frames=updated["frames"], fields=fields)
+            for k in fields:
+                s[k] = updated[k]
         elif op == "note":
             note = data["note"].strip()
             require(0 < len(note) <= 4000, "Enter a note (up to 4000 characters).")
-            if data.get("id"):
-                pick(s["takes"], data["id"])
-            s["notes"].append(dict(text=note, take=data.get("id")))
+            take = pick(s["takes"], data["id"])["id"] if data.get("id") else None
+            s["notes"].append(dict(text=note, take=take))
+            event.update(note=note, take=take)
         elif op == "review":
             take = pick(s["takes"], data["id"])
             require(data["status"] in STATES, "Unknown review state.")
+            event.update(take=take["id"], previousStatus=take["status"],
+                         status=data["status"], clearedSelection=None)
             take["status"] = data["status"]
             if take["status"] != "approved" and s["selected"] == take["id"]:
+                event["clearedSelection"] = s["selected"]
                 s["selected"] = None
         elif op == "select":
             take = pick(s["takes"], data["id"])
             require(
                 take["status"] == "approved", "Approve this take before selecting it."
             )
+            event.update(previous=s["selected"], selected=take["id"])
             s["selected"] = take["id"]
         else:
             raise ValueError("Unknown action.")
     p["revision"] = current_revision(p) + 1
-    p.setdefault("history", []).append(
-        {k: data[k] for k in ("op", "shot", "id", "revision", "status") if k in data}
-    )
+    return event
 
 
 def probe(path):
@@ -430,6 +501,7 @@ def add_take(pid, p, s, path, uid):
 def attach_take(pid, sid, path, uid):
     p = load(pid)
     brief_record(p)
+    activity_record(p)
     s = pick(p["shots"], sid)
     add_take(pid, p, s, path, uid)
     take = s["takes"][-1]
@@ -438,6 +510,7 @@ def attach_take(pid, sid, path, uid):
         target = pick(latest["shots"], sid)
         require(all(t["id"] != uid for t in target["takes"]), "Take already exists.")
         target["takes"].append(take)
+        return dict(op="attach", shot=target["id"], take=take["id"], status=take["status"])
 
     mutate(pid, commit_take)
 
@@ -465,7 +538,7 @@ def link(p, args, meta=None, resolved_path=None):
         s = pick(p["shots"], args.id)
         require(not s.get(kind), "Shot already has a " + kind + ".")
         s[kind] = str(path)
-        return
+        return dict(op="link", kind=kind, id=s["id"])
     items = {
         "reference": p["references"],
         "stem": p["audio"]["stems"],
@@ -480,6 +553,7 @@ def link(p, args, meta=None, resolved_path=None):
             pick(p["audio"]["mixes"], args.mix)
         entry.update(status="unreviewed", mix=args.mix, **(meta if meta is not None else probe(path)))
     items.append(entry)
+    return dict(op="link", kind=kind, id=entry["id"])
 
 
 def summit(src):
@@ -579,6 +653,7 @@ def summit(src):
                 ("Music", "427-Garage-Score-v2.wav"),
             ]
         ]
+        p["activity"] = {"baseline": current_revision(p), "entries": []}
         store(pid, p)
     except Exception:
         import shutil
@@ -653,7 +728,7 @@ def public(pid, p):
 
     brief = brief_record(p)
     # Questions are notes, including opaque legacy entries, never media.
-    record = walk({key: value for key, value in p.items() if key not in ("openQuestions", "briefReview", "reviewWarning")})
+    record = walk({key: value for key, value in p.items() if key not in ("openQuestions", "briefReview", "reviewWarning", "history", "activity")})
     questions = brief["openQuestions"]
     record.update({key: brief[key] for key in TEXT_FIELDS})
     record["openQuestions"] = [
@@ -826,6 +901,9 @@ def main():
     media.add_argument("--label")
     media.add_argument("--mix")
     cmds.add_parser("check").add_argument("project")
+    activity = cmds.add_parser("changes")
+    activity.add_argument("project")
+    activity.add_argument("--since", required=True, type=cli_revision)
     brief = cmds.add_parser("brief").add_subparsers(dest="brief_action", required=True)
     brief.add_parser("show").add_argument("project")
     update = brief.add_parser("update")
@@ -851,6 +929,8 @@ def main():
         summit(args.source)
     elif args.action == "new":
         create(args.project, fresh(args.title, ""))
+    elif args.action == "changes":
+        print(json.dumps(changes(load(args.project), args.since), ensure_ascii=False))
     elif args.action == "brief":
         if args.brief_action == "show":
             p = load(args.project)
@@ -885,7 +965,9 @@ def main():
         if args.kind == "film":
             require(path.is_file() and path.suffix.lower() in (".mp4", ".mov", ".webm"),
                     "Unsupported video file.")
-            brief_record(load(args.project))
+            p = load(args.project)
+            brief_record(p)
+            activity_record(p)
             meta = probe(path)
         mutate(args.project, lambda p: link(p, args, meta, path))
     elif args.action == "attach":

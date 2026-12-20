@@ -163,3 +163,24 @@ current In Review revision. If the revision has changed or the result is
 uncertain, reread before taking any further decision. Approval applies only to
 creative direction and grants no permission for generation, uploads, rendering,
 spending or retries.
+
+## Read saved project changes
+
+Use the revision from the last saved project you reviewed.
+
+```sh
+python3 backlot.py changes night-race --since 4
+```
+
+The JSON reports the current `revision`, the coverage `baseline`, whether
+the requested range is `complete`, and ordered `entries` for revisions after
+the cursor. If the cursor is the current revision, the entries are empty and
+coverage is complete. Projects created or imported before activity tracking
+have a baseline at their first tracked save's preceding revision. Earlier
+cursors return the known suffix with `complete: false`. Negative, invalid and
+future revisions fail with a diagnostic.
+
+The command reads the saved project without modifying it. Each accepted studio
+or CLI save records an operation and its affected IDs or edited field names,
+including unchanged saves. Approval snapshots are available through
+`brief approvals` and `brief inspect`.
