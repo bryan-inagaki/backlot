@@ -14,7 +14,8 @@ let p,
   tid,
   film,
   mix,
-  timer;
+  timer,
+  initialEditor;
 const find = (a, id) => a.find((x) => x.id === id),
   current = () => p.shots[index],
   chosen = (s) => find(s.takes, s.selected) || s.takes.at(-1);
@@ -223,6 +224,14 @@ function modal(op) {
     `<form id="${op}"><h2>${{ new: "New project", edit: "Edit shot", add: "New shot", brief: "Edit brief" }[op]}</h2>
  ${op === "new" ? input("title", "Title") + input("project", "Folder ID · lowercase, hyphens allowed") + input("fps", "Frames per second", 24, "number") + input("seconds", "Target seconds", 60, "number") + area("brief", "Brief", "") : op === "brief" ? area("brief", "Brief", p.brief) + area("continuity", "Continuity · one per line", p.continuity.join("\n")) : input("title", "Shot title", s?.title) + input("frames", "Frames at " + p.delivery.fps + " fps", s?.frames || 3 * p.delivery.fps, "number") + area("direction", "Action and camera", s?.direction)}
  <div class="row spread"><button type="button" data-a="cancel">Cancel</button><button class="gold">Save</button></div></form>`;
+  const originals = op === "brief"
+    ? { brief: p.brief, continuity: p.continuity }
+    : op === "edit" ? { title: s.title, direction: s.direction } : {};
+  initialEditor = Object.fromEntries(
+    Object.entries(originals).map(([key, original]) => [
+      key, { original, displayed: $("dialog").querySelector('[name="' + key + '"]').value },
+    ]),
+  );
   $("dialog").showModal();
 }
 document.onclick = async (e) => {
@@ -273,14 +282,18 @@ document.onsubmit = async (e) => {
       await load(d.project);
     } else if (op === "note")
       await save("note", { ...d, id: mode === "Take" ? tid : null });
-    else if (op === "brief")
-      await save("brief", {
-        ...d,
-        continuity: d.continuity
-          .split("\n")
-          .map((x) => x.trim())
-          .filter(Boolean),
-      });
+    else if (op === "brief" || op === "edit") {
+      for (const [key, { original, displayed }] of Object.entries(initialEditor)) {
+        if (d[key] === displayed) d[key] = original;
+      }
+      if (op === "brief") {
+        if (typeof d.continuity === "string")
+          d.continuity = d.continuity.split("\n").map((x) => x.trim()).filter(Boolean);
+        await save("brief", d);
+      } else {
+        await save("plan", { ...d, frames: +d.frames });
+      }
+    }
     else {
       await save(op === "edit" ? "plan" : "add", { ...d, frames: +d.frames });
       if (op === "add") jump(p.shots.length - 1);

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Backlot • local production records, review and handoff. No generation client."""
 
+import fcntl, time, uuid
+from contextlib import contextmanager
 import argparse, csv, hashlib, json, mimetypes, os, re, subprocess, sys, tempfile, threading, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -12,6 +14,16 @@ TEMPLATE = ROOT / ".agents/skills/backlot/assets/project.json"
 LOCK = threading.Lock()
 MEDIA = {}
 STATES = ("unreviewed", "approved", "changes", "rejected")
+BRIEF_FIELDS = (
+    "intent", "audience", "desiredEmotionalResponse", "storyBeats",
+    "charactersAndSubjects", "locations", "visualStyle", "cinematography",
+    "lighting", "sound", "music", "dialogue", "durationGoal", "aspectRatio",
+    "deliveryRequirements", "constraints", "exclusions",
+)
+TEXT_FIELDS = ("brief", *BRIEF_FIELDS, "nextAction")
+LIMIT = 65536
+LOCK_TIMEOUT = 2.0
+FIRST_ACTION = "Plan the first shot."
 
 
 def require(ok, reason):
@@ -32,15 +44,117 @@ def folder(pid):
 
 
 def load(pid):
-    return json.loads((folder(pid) / "project.json").read_text())
+    return json.loads((folder(pid) / "project.json").read_text(encoding="utf-8"))
 
 
 def store(pid, p):
     target = folder(pid)
-    with tempfile.NamedTemporaryFile("w", dir=target, delete=False) as f:
-        json.dump(p, f, indent=2, ensure_ascii=False)
-        f.write("\n")
-    os.replace(f.name, target / "project.json")
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=target, delete=False) as f:
+            temp = Path(f.name)
+            json.dump(p, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp, target / "project.json")
+    finally:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
+
+
+@contextmanager
+def project_lock(pid):
+    with (folder(pid) / ".write.lock").open("a") as lock:
+        deadline = time.monotonic() + LOCK_TIMEOUT
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                require(time.monotonic() < deadline, "Project is busy. Reread and try again.")
+                time.sleep(0.025)
+        yield
+
+
+def revision(value):
+    require(type(value) is int and value >= 0, "Revision must be a nonnegative integer.")
+    return value
+
+
+def cli_revision(value):
+    if not re.fullmatch(r"[0-9]+", value):
+        raise argparse.ArgumentTypeError("revision must be a nonnegative integer")
+    return int(value)
+
+
+def current_revision(p):
+    return revision(p.get("revision", 0))
+
+
+def expect_revision(p, value):
+    require(revision(value) == current_revision(p),
+            "Project changed. Reread or refresh before saving.")
+
+
+def mutate(pid, apply):
+    with project_lock(pid):
+        p = load(pid)
+        n = current_revision(p)
+        brief_record(p)
+        apply(p)
+        p["revision"] = n + 1
+        store(pid, p)
+        return p
+
+
+def brief_record(p):
+    record = {"revision": current_revision(p)}
+    for key in TEXT_FIELDS:
+        value = p.get(key, "")
+        require(isinstance(value, str), "Invalid stored " + key + ": expected text.")
+        record[key] = value
+    questions = p.get("openQuestions", [])
+    require(isinstance(questions, list), "Invalid stored openQuestions: expected a list.")
+    record["openQuestions"] = questions
+    return record
+
+
+def update_brief(p, patch, expected):
+    expect_revision(p, expected)
+    record = brief_record(p)
+    require(isinstance(patch, dict) and patch, "Provide a nonempty JSON object of editable keys.")
+    for key, value in patch.items():
+        require(key in (*TEXT_FIELDS, "openQuestions"), "Unknown or protected brief key.")
+        if key == "openQuestions":
+            require(all(isinstance(x, str) for x in record[key]),
+                    "Legacy openQuestions contains non-text entries; omit it to edit other fields.")
+            require(isinstance(value, list) and all(isinstance(x, str) for x in value),
+                    "openQuestions must be a list of strings.")
+        else:
+            require(isinstance(value, str), key + " must be text.")
+    p.update(patch)
+    if "nextAction" in patch:
+        p["nextActionExplicit"] = True
+
+
+def unique_keys(pairs):
+    result = {}
+    for key, value in pairs:
+        require(key not in result, "Duplicate JSON key.")
+        result[key] = value
+    return result
+
+
+def read_patch():
+    payload = sys.stdin.buffer.read(LIMIT + 1)
+    require(len(payload) <= LIMIT, "Patch exceeds 65,536 bytes. Submit smaller patches.")
+    try:
+        patch = json.loads(payload.decode("utf-8"), object_pairs_hook=unique_keys)
+        json.dumps(patch, ensure_ascii=False).encode("utf-8")
+        return patch
+    except (UnicodeError, json.JSONDecodeError, RecursionError):
+        raise ValueError("Provide a valid UTF-8 JSON object.") from None
 
 
 def fresh(title, brief, fps=24, seconds=60):
@@ -55,10 +169,10 @@ def fresh(title, brief, fps=24, seconds=60):
     p = json.loads(TEMPLATE.read_text())
     p.update(
         title=title.strip(),
-        brief=brief.strip(),
+        brief=brief,
         revision=0,
         history=[],
-        nextAction="Plan the first shot.",
+        nextAction=FIRST_ACTION,
     )
     p["delivery"].update(fps=fps, targetFrames=round(fps * seconds))
     return p
@@ -96,10 +210,7 @@ def shot(uid, title, frames, direction):
 
 
 def change(p, data):
-    require(
-        data.get("revision") == p.get("revision", 0),
-        "Project changed. Refresh before saving.",
-    )
+    expect_revision(p, data.get("revision"))
     op = data["op"]
     shots = p["shots"]
     if op == "add":
@@ -107,11 +218,13 @@ def change(p, data):
         require(not any(x["id"] == uid for x in shots), "Duplicate shot ID.")
         shots.append(shot(uid, data["title"], data["frames"], data["direction"]))
         if p["stage"] == "discovery":
-            p.update(
-                stage="planning",
-                nextAction="Review the shot list and reference coverage.",
-            )
+            p["stage"] = "planning"
+            if len(shots) == 1 and not p.get("nextActionExplicit") and (
+                "nextAction" not in p or p["nextAction"] == FIRST_ACTION
+            ):
+                p["nextAction"] = "Review the shot list and reference coverage."
     elif op == "brief":
+        brief_record(p)
         require(
             isinstance(data["brief"], str)
             and isinstance(data["continuity"], list)
@@ -133,7 +246,8 @@ def change(p, data):
         if op == "plan":
             updated = shot(s["id"], data["title"], data["frames"], data["direction"])
             for k in ("title", "frames", "direction"):
-                s[k] = updated[k]
+                if data[k] != s[k]:
+                    s[k] = updated[k]
         elif op == "note":
             note = data["note"].strip()
             require(0 < len(note) <= 4000, "Enter a note (up to 4000 characters).")
@@ -154,7 +268,7 @@ def change(p, data):
             s["selected"] = take["id"]
         else:
             raise ValueError("Unknown action.")
-    p["revision"] = p.get("revision", 0) + 1
+    p["revision"] = current_revision(p) + 1
     p.setdefault("history", []).append(
         {k: data[k] for k in ("op", "shot", "id", "revision", "status") if k in data}
     )
@@ -188,7 +302,7 @@ def probe(path):
 
 
 def poster(pid, sid, path, duration):
-    dest = folder(pid) / "thumbs" / f"{sid}.jpg"
+    dest = folder(pid) / "thumbs" / f"{sid}-{uuid.uuid4().hex}.jpg"
     dest.parent.mkdir(exist_ok=True)
     subprocess.run(
         [
@@ -233,7 +347,22 @@ def add_take(pid, p, s, path, uid):
     )
 
 
-def link(p, args):
+def attach_take(pid, sid, path, uid):
+    p = load(pid)
+    current_revision(p)
+    s = pick(p["shots"], sid)
+    add_take(pid, p, s, path, uid)
+    take = s["takes"][-1]
+
+    def commit_take(latest):
+        target = pick(latest["shots"], sid)
+        require(all(t["id"] != uid for t in target["takes"]), "Take already exists.")
+        target["takes"].append(take)
+
+    mutate(pid, commit_take)
+
+
+def link(p, args, meta=None):
     kind = args.kind
     path = Path(args.path).expanduser().resolve(strict=True)
     suffixes = {
@@ -269,7 +398,7 @@ def link(p, args):
     if kind == "film":
         if args.mix:
             pick(p["audio"]["mixes"], args.mix)
-        entry.update(status="unreviewed", mix=args.mix, **probe(path))
+        entry.update(status="unreviewed", mix=args.mix, **(meta if meta is not None else probe(path)))
     items.append(entry)
 
 
@@ -442,7 +571,9 @@ def public(pid, p):
                 out[key] = walk(val)
         return out
 
-    return walk(p), files
+    record = walk(p)
+    record["revision"] = current_revision(p)
+    return record, files
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -524,21 +655,18 @@ class Handler(BaseHTTPRequestHandler):
             require(0 < n <= 65536, "Invalid request size.")
             data = json.loads(self.rfile.read(n))
             pid = slug(data["project"])
-            with LOCK:
-                if path == "/create":
-                    p = fresh(
-                        data["title"],
-                        data["brief"],
-                        int(data["fps"]),
-                        float(data["seconds"]),
-                    )
-                    create(pid, p)
-                elif path == "/save":
-                    p = load(pid)
-                    change(p, data)
-                    store(pid, p)
-                else:
-                    return self.send_error(404)
+            if path == "/create":
+                p = fresh(
+                    data["title"],
+                    data["brief"],
+                    int(data["fps"]),
+                    float(data["seconds"]),
+                )
+                create(pid, p)
+            elif path == "/save":
+                p = mutate(pid, lambda p: change(p, data))
+            else:
+                return self.send_error(404)
             return self.reply(public(pid, p)[0])
         if path in ("/", "/style.css", "/app.js"):
             f = ROOT / "web" / ("index.html" if path == "/" else path[1:])
@@ -576,6 +704,8 @@ class Handler(BaseHTTPRequestHandler):
             self.reply({"error": "Record or media missing."}, code=404)
         except (TypeError, ValueError, OverflowError) as err:
             self.reply({"error": str(err)}, code=400)
+        except OSError:
+            self.reply({"error": "Could not save the project. Reread before retrying."}, code=500)
 
     do_HEAD = do_POST = do_GET
 
@@ -603,6 +733,11 @@ def main():
     media.add_argument("--label")
     media.add_argument("--mix")
     cmds.add_parser("check").add_argument("project")
+    brief = cmds.add_parser("brief").add_subparsers(dest="brief_action", required=True)
+    brief.add_parser("show").add_argument("project")
+    update = brief.add_parser("update")
+    update.add_argument("project")
+    update.add_argument("--revision", required=True, type=cli_revision)
     args = cli.parse_args()
     if args.action == "serve":
         with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as http:
@@ -615,17 +750,30 @@ def main():
         summit(args.source)
     elif args.action == "new":
         create(args.project, fresh(args.title, ""))
+    elif args.action == "brief":
+        if args.brief_action == "show":
+            p = load(args.project)
+            record = brief_record(p)
+            if any(not isinstance(x, str) for x in record["openQuestions"]):
+                print("Warning: legacy openQuestions contains non-text entries.", file=sys.stderr)
+            record["delivery"] = {k: p["delivery"].get(k) for k in
+                                  ("fps", "width", "height", "targetFrames")}
+            print(json.dumps(record, ensure_ascii=False))
+        else:
+            patch = read_patch()
+            p = mutate(args.project, lambda p: update_brief(p, patch, args.revision))
+            print(json.dumps({"revision": p["revision"]}))
     elif args.action == "link":
-        p = load(args.project)
-        link(p, args)
-        p["revision"] += 1
-        store(args.project, p)
+        meta = None
+        if args.kind == "film":
+            path = Path(args.path).expanduser().resolve(strict=True)
+            require(path.is_file() and path.suffix.lower() in (".mp4", ".mov", ".webm"),
+                    "Unsupported video file.")
+            current_revision(load(args.project))
+            meta = probe(path)
+        mutate(args.project, lambda p: link(p, args, meta))
     elif args.action == "attach":
-        p = load(args.project)
-        s = pick(p["shots"], args.shot)
-        add_take(args.project, p, s, args.path, args.take)
-        p["revision"] = p.get("revision", 0) + 1
-        store(args.project, p)
+        attach_take(args.project, args.shot, args.path, args.take)
     elif args.action == "check":
         p = load(args.project)
         issues = check(args.project, p)
