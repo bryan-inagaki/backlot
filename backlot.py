@@ -399,6 +399,9 @@ def change(p, data):
         event["shot"] = s["id"]
         if op == "plan":
             updated = shot(s["id"], data["title"], data["frames"], data["direction"])
+            # Older versions accepted True as a positive one-frame duration.
+            if s["frames"] is True:
+                s["frames"] = 1
             fields = [k for k in ("title", "frames", "direction") if updated[k] != s[k]]
             event.update(previousFrames=s["frames"], frames=updated["frames"], fields=fields)
             for k in fields:

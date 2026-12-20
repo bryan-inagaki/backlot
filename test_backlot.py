@@ -514,6 +514,32 @@ class Brief(unittest.TestCase):
         self.assertNotIn(self.root / "secret.mp4", files.values())
         self.assertNotIn(Path(note), files.values())
 
+    def test_plan_repairs_legacy_boolean_frames(self):
+        for frames in (24, 1):
+            with self.subTest(frames=frames):
+                project = b.fresh("Legacy", "")
+                legacy_shot = b.shot("01", "Corner", 1, "Pan")
+                legacy_shot["frames"] = True
+                project["shots"] = [legacy_shot]
+                b.store("test", project)
+
+                def save(value):
+                    return b.mutate("test", lambda p: b.change(p, dict(
+                        op="plan", revision=0, shot="01", title="Corner",
+                        frames=value, direction="Pan")))
+
+                with self.assertRaises(ValueError):
+                    save(True)
+                self.assertIs(b.load("test")["shots"][0]["frames"], True)
+                save(frames)
+                saved = b.load("test")
+                self.assertIs(type(saved["shots"][0]["frames"]), int)
+                self.assertEqual(saved["shots"][0]["frames"], frames)
+                entry, = b.changes(saved, 0)["entries"]
+                self.assertIs(type(entry["previousFrames"]), int)
+                self.assertEqual(entry, dict(revision=1, op="plan", shot="01",
+                    previousFrames=1, frames=frames, fields=["frames"] if frames != 1 else []))
+
     def test_activity_legacy_and_invalid(self):
         project = b.load("test")
         del project["activity"]
