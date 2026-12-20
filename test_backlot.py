@@ -540,12 +540,30 @@ class Brief(unittest.TestCase):
         self.assertEqual(read(5), dict(revision=5, baseline=4, complete=True, entries=[]))
         saved = b.load("test")
         self.assertEqual(saved["history"], project["history"])
+        malformed_events = [
+            dict(op="brief", fields=["brief"]),
+            dict(op="brief", fields=["continuity", "intent"]),
+            dict(op="briefPatch", fields=[]),
+            dict(op="briefPatch", fields=["continuity", "brief"]),
+            dict(op="add", shot="", frames=24),
+            dict(op="note", shot="01", take=None, note=""),
+            dict(op="note", shot="01", take="", note="text"),
+            dict(op="note", shot="01", take=None, note=" " * 3),
+            dict(op="plan", shot="01", previousFrames=24, frames=36, fields=[]),
+            dict(op="plan", shot="01", previousFrames=24, frames=24, fields=["frames"]),
+            dict(op="review", shot="01", take="a", previousStatus="approved",
+                 status="changes", clearedSelection="b"),
+            dict(op="review", shot="01", take="a", previousStatus="approved",
+                 status="approved", clearedSelection="a"),
+        ]
         for invalid in (None, {}, {"baseline": 4}, {"entries": []},
                         {"baseline": 4, "entries": []}, {"baseline": 4, "entries": [entry, entry]},
                         {"baseline": 4, "entries": [dict(entry, revision=4)]},
                         {"baseline": 4, "entries": [dict(entry, path="/secret.mp4")]},
                         {"baseline": True, "entries": [entry]}, {"baseline": 6, "entries": []},
-                        {"baseline": 4, "entries": [dict(entry, op="unknown")]}):
+                        {"baseline": 4, "entries": [dict(entry, op="unknown")]},
+                        *[dict(baseline=4, entries=[dict(event, revision=5)])
+                          for event in malformed_events]):
             with self.subTest(invalid=invalid):
                 saved["activity"] = invalid
                 b.store("test", saved)

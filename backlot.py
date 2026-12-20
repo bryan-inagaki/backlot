@@ -109,28 +109,30 @@ def activity_record(p):
     # Each operation has a closed set of details; arbitrary request or media fields
     # must never become part of the activity log.
     text = lambda v: isinstance(v, str)
-    optional_id = lambda v: v is None or text(v)
+    identifier = lambda v: text(v) and bool(v.strip())
+    optional_id = lambda v: v is None or identifier(v)
+    note = lambda v: text(v) and 0 < len(v) <= 4000 and v == v.strip()
     frames = lambda v: type(v) is int and v > 0
     status = lambda v: v in STATES
     def fields(allowed):
         return lambda v: (isinstance(v, list) and all(text(x) and x in allowed for x in v)
                           and len(v) == len(set(v)))
-    brief_fields = fields((*TEXT_FIELDS, "openQuestions", "continuity"))
+    brief_fields = fields((*TEXT_FIELDS, "openQuestions"))
     schemas = {
-        "add": {"shot": text, "frames": frames},
-        "plan": {"shot": text, "previousFrames": frames, "frames": frames,
+        "add": {"shot": identifier, "frames": frames},
+        "plan": {"shot": identifier, "previousFrames": frames, "frames": frames,
                  "fields": fields(("title", "frames", "direction"))},
-        "note": {"shot": text, "take": optional_id, "note": text},
-        "review": {"shot": text, "take": text, "previousStatus": status,
+        "note": {"shot": identifier, "take": optional_id, "note": note},
+        "review": {"shot": identifier, "take": identifier, "previousStatus": status,
                    "status": status, "clearedSelection": optional_id},
-        "select": {"shot": text, "previous": optional_id, "selected": text},
-        "mix": {"previous": optional_id, "selected": text},
-        "export": {"previous": optional_id, "selected": text},
-        "attach": {"shot": text, "take": text, "status": lambda v: v == "unreviewed"},
+        "select": {"shot": identifier, "previous": optional_id, "selected": identifier},
+        "mix": {"previous": optional_id, "selected": identifier},
+        "export": {"previous": optional_id, "selected": identifier},
+        "attach": {"shot": identifier, "take": identifier, "status": lambda v: v == "unreviewed"},
         "link": {"kind": lambda v: v in ("reference", "storyboard", "previs", "stem", "mix", "film"),
-                 "id": text},
-        "brief": {"fields": brief_fields},
-        "briefPatch": {"fields": brief_fields},
+                 "id": identifier},
+        "brief": {"fields": lambda v: fields(("brief", "continuity"))(v) and len(v) == 2},
+        "briefPatch": {"fields": lambda v: v == ["continuity"] or (brief_fields(v) and bool(v))},
         "briefReview": {"action": lambda v: v in ("submit", "request-changes", "approve")},
     }
     for expected, entry in enumerate(entries, baseline + 1):
@@ -140,6 +142,10 @@ def activity_record(p):
         schema = schemas[entry["op"]]
         require(set(entry) == {"revision", "op", *schema}
                 and all(check(entry[key]) for key, check in schema.items()), error)
+        if entry["op"] == "plan":
+            require(("frames" in entry["fields"]) == (entry["previousFrames"] != entry["frames"]), error)
+        elif entry["op"] == "review" and entry["clearedSelection"] is not None:
+            require(entry["clearedSelection"] == entry["take"] and entry["status"] != "approved", error)
     return record
 
 
