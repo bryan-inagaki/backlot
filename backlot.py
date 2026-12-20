@@ -20,7 +20,8 @@ BRIEF_FIELDS = (
     "lighting", "sound", "music", "dialogue", "durationGoal", "aspectRatio",
     "deliveryRequirements", "constraints", "exclusions",
 )
-TEXT_FIELDS = ("brief", *BRIEF_FIELDS, "nextAction")
+CREATIVE_FIELDS = ("brief", *BRIEF_FIELDS)
+TEXT_FIELDS = (*CREATIVE_FIELDS, "nextAction")
 LIMIT = 65536
 LOCK_TIMEOUT = 2.0
 FIRST_ACTION = "Plan the first shot."
@@ -101,9 +102,11 @@ def mutate(pid, apply):
     with project_lock(pid):
         p = load(pid)
         n = current_revision(p)
-        brief_record(p)
+        record = brief_record(p)
+        p["briefReview"] = record["briefReview"]
         apply(p)
         p["revision"] = n + 1
+        p["briefReview"], _ = review_record(p)
         store(pid, p)
         return p
 
@@ -117,7 +120,67 @@ def brief_record(p):
     questions = p.get("openQuestions", [])
     require(isinstance(questions, list), "Invalid stored openQuestions: expected a list.")
     record["openQuestions"] = questions
+    record["briefReview"], record["reviewWarning"] = review_record(p)
     return record
+
+
+def creative_copy(p):
+    content = {key: p.get(key, "") for key in CREATIVE_FIELDS}
+    require(all(isinstance(value, str) for value in content.values()),
+            "Invalid creative text. Repair the project record before continuing.")
+    return content
+
+
+def nonblank(content):
+    return any(value.strip() for value in content.values())
+
+
+def review_record(p):
+    error = "Invalid brief review metadata. Restore a valid project backup before continuing."
+    current = creative_copy(p)
+    record = p.get("briefReview", {"status": "draft", "submission": None, "approvals": []})
+    require(isinstance(record, dict) and set(record) == {"status", "submission", "approvals"}, error)
+    status, submission, approvals = record["status"], record["submission"], record["approvals"]
+    require(status in ("draft", "inReview", "approved") and isinstance(approvals, list), error)
+
+    def valid_copy(content):
+        return (isinstance(content, dict) and set(content) == set(CREATIVE_FIELDS)
+                and all(isinstance(v, str) for v in content.values()) and nonblank(content))
+
+    require(valid_copy(submission) if status == "inReview" else submission is None, error)
+    previous = 0
+    for number, snapshot in enumerate(approvals, 1):
+        require(isinstance(snapshot, dict) and set(snapshot) == {"number", "revision", "creative"}, error)
+        require(type(snapshot["number"]) is int and snapshot["number"] == number
+                and type(snapshot["revision"]) is int
+                and previous < snapshot["revision"] <= current_revision(p)
+                and valid_copy(snapshot["creative"]), error)
+        previous = snapshot["revision"]
+    require(status != "approved" or bool(approvals), error)
+    if ((status == "inReview" and submission != current)
+            or (status == "approved" and approvals[-1]["creative"] != current)):
+        return {"status": "draft", "submission": None, "approvals": approvals}, (
+            "Saved creative direction differs from its review copy. Review has reopened as Draft.")
+    return record, None
+
+
+def review_brief(p, action, expected):
+    expect_revision(p, expected)
+    record, warning = review_record(p)
+    status = record["status"]
+    content = creative_copy(p)
+    if action == "submit" and status == "draft":
+        require(nonblank(content), "Add some creative text before submitting for review.")
+        p["briefReview"] = dict(record, status="inReview", submission=content)
+    elif action == "request-changes" and status == "inReview":
+        p["briefReview"] = dict(record, status="draft", submission=None)
+    elif action == "approve" and status == "inReview" and not warning:
+        snapshot = dict(number=len(record["approvals"]) + 1,
+                        revision=current_revision(p) + 1, creative=record["submission"])
+        p["briefReview"] = dict(record, status="approved", submission=None,
+                                approvals=[*record["approvals"], snapshot])
+    else:
+        raise ValueError("Review action unavailable. Reread the saved brief before deciding.")
 
 
 def update_brief(p, patch, expected):
@@ -212,6 +275,12 @@ def shot(uid, title, frames, direction):
 def change(p, data):
     expect_revision(p, data.get("revision"))
     op = data["op"]
+    require(not {"briefReview", "reviewWarning", "submission", "approvals"} & data.keys(),
+            "Review metadata is protected.")
+    if op == "briefReview":
+        require(set(data) == {"project", "revision", "op", "action"}, "Invalid review action payload.")
+        review_brief(p, data["action"], data["revision"])
+        return
     shots = p["shots"]
     if op == "add":
         uid = f"{len(shots) + 1:02}"
@@ -359,7 +428,7 @@ def add_take(pid, p, s, path, uid):
 
 def attach_take(pid, sid, path, uid):
     p = load(pid)
-    current_revision(p)
+    brief_record(p)
     s = pick(p["shots"], sid)
     add_take(pid, p, s, path, uid)
     take = s["takes"][-1]
@@ -583,7 +652,7 @@ def public(pid, p):
 
     brief = brief_record(p)
     # Questions are notes, including opaque legacy entries, never media.
-    record = walk({key: value for key, value in p.items() if key != "openQuestions"})
+    record = walk({key: value for key, value in p.items() if key not in ("openQuestions", "briefReview", "reviewWarning")})
     questions = brief["openQuestions"]
     record.update({key: brief[key] for key in TEXT_FIELDS})
     record["openQuestions"] = [
@@ -592,6 +661,8 @@ def public(pid, p):
     ]
     record["openQuestionsReadOnly"] = any(not isinstance(item, str) for item in questions)
     record["revision"] = brief["revision"]
+    record["briefReview"] = brief["briefReview"]
+    record["reviewWarning"] = brief["reviewWarning"]
     return record, files
 
 
@@ -675,6 +746,8 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(n), object_pairs_hook=unique_keys)
             pid = slug(data["project"])
             if path == "/create":
+                require(not {"briefReview", "reviewWarning", "submission", "approvals"} & data.keys(),
+                        "Review metadata is protected.")
                 p = fresh(
                     data["title"],
                     data["brief"],
@@ -757,6 +830,14 @@ def main():
     update = brief.add_parser("update")
     update.add_argument("project")
     update.add_argument("--revision", required=True, type=cli_revision)
+    for action in ("submit", "request-changes", "approve"):
+        command = brief.add_parser(action)
+        command.add_argument("project")
+        command.add_argument("--revision", required=True, type=cli_revision)
+    brief.add_parser("approvals").add_argument("project")
+    inspect = brief.add_parser("inspect")
+    inspect.add_argument("project")
+    inspect.add_argument("number", type=int)
     args = cli.parse_args()
     if args.action == "serve":
         with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as http:
@@ -775,26 +856,42 @@ def main():
             record = brief_record(p)
             if any(not isinstance(x, str) for x in record["openQuestions"]):
                 print("Warning: legacy openQuestions contains non-text entries.", file=sys.stderr)
+            record["latestApproval"] = (record["briefReview"]["approvals"][-1]["number"]
+                                        if record["briefReview"]["approvals"] else None)
+            if record["reviewWarning"]:
+                print(record["reviewWarning"], file=sys.stderr)
             record["delivery"] = {k: p["delivery"].get(k) for k in
                                   ("fps", "width", "height", "targetFrames")}
             print(json.dumps(record, ensure_ascii=False))
-        else:
+        elif args.brief_action == "update":
             patch = read_patch()
             p = mutate(args.project, lambda p: update_brief(p, patch, args.revision))
             print(json.dumps({"revision": p["revision"]}))
+        elif args.brief_action in ("approvals", "inspect"):
+            approvals = brief_record(load(args.project))["briefReview"]["approvals"]
+            if args.brief_action == "inspect":
+                require(0 < args.number <= len(approvals), "Unknown approval number.")
+                print(json.dumps(approvals[args.number - 1], ensure_ascii=False))
+            else:
+                print(json.dumps([{"number": a["number"], "revision": a["revision"]}
+                                  for a in approvals]))
+        else:
+            p = mutate(args.project, lambda p: review_brief(p, args.brief_action, args.revision))
+            print(json.dumps(brief_record(p), ensure_ascii=False))
     elif args.action == "link":
         meta = None
         path = Path(args.path).expanduser().resolve(strict=True)
         if args.kind == "film":
             require(path.is_file() and path.suffix.lower() in (".mp4", ".mov", ".webm"),
                     "Unsupported video file.")
-            current_revision(load(args.project))
+            brief_record(load(args.project))
             meta = probe(path)
         mutate(args.project, lambda p: link(p, args, meta, path))
     elif args.action == "attach":
         attach_take(args.project, args.shot, args.path, args.take)
     elif args.action == "check":
         p = load(args.project)
+        brief_record(p)
         issues = check(args.project, p)
         print(
             p["title"],

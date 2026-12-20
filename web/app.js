@@ -20,7 +20,9 @@ let p,
   loading = false,
   loadSequence = 0,
   saving = false,
-  questionIndex = 0;
+  questionIndex = 0,
+  reviewSession,
+  reviewReloadRequired = false;
 const find = (a, id) => a.find((x) => x.id === id),
   current = () => p.shots[index],
   chosen = (s) => find(s.takes, s.selected) || s.takes.at(-1);
@@ -96,6 +98,7 @@ function validateProject(project) {
       !project.shots.every(s => records(s.takes) && records(s.notes))) {
     throw Error("Invalid project response. Reload before editing.");
   }
+  validateReview(project);
 }
 function installProject(project, newProject) {
   validateProject(project);
@@ -148,8 +151,9 @@ async function load(id) {
   loading = true;
   $("main").inert = $("nav").inert = true;
   $("dialog").inert = true;
+  let list;
   try {
-    const list = await api("/projects");
+    list = await api("/projects");
     const next = id || list[0]?.id;
     const project = next ? await api("/project/" + encodeURIComponent(next)) : null;
     if (sequence !== loadSequence) return;
@@ -163,6 +167,12 @@ async function load(id) {
       $("main").innerHTML =
         "<h1>Plan your first film</h1>" + btn("new", "New project", "gold");
     }
+    if (reviewReloadRequired && p) {
+      reviewReloadRequired = false;
+      render();
+    }
+    if (reviewSession) $("dialog").close();
+    reviewSession = null;
     $("#projects").innerHTML = projectOptions;
     if (editor) {
       editor = null;
@@ -175,7 +185,8 @@ async function load(id) {
       render();
       notify("Could not load project. " + err.message);
     } else {
-      $("main").innerHTML = "<p>Could not load projects.</p>" + btn("reload", "Retry");
+      if (list) $("#projects").innerHTML = options(list, id || list[0]?.id, x => x.title);
+      $("main").innerHTML = "<p>Could not load project. " + esc(err.message) + "</p>" + btn("reload", "Retry");
     }
   } finally {
     if (sequence === loadSequence) {
@@ -322,6 +333,124 @@ const sections = {
   constraints: ["Constraints", { constraints: "Constraints", exclusions: "Exclusions" }],
   continuity: ["Continuity", { continuity: "Continuity" }],
 };
+const creativeLabels = Object.assign({}, ...Object.entries(sections)
+  .filter(([id]) => !["questions", "action", "continuity"].includes(id))
+  .map(([, [, fields]]) => fields));
+const creativeKeys = Object.keys(creativeLabels);
+const creativeContent = project => Object.fromEntries(creativeKeys.map(key => [key, project[key]]));
+const sameCreative = (a, b) => creativeKeys.every(key => a[key] === b[key]);
+const hasCreative = content => creativeKeys.some(key => content[key].trim());
+function validateReview(project) {
+  const keys = (value, expected) => value && typeof value === "object" &&
+    !Array.isArray(value) && Object.keys(value).length === expected.length &&
+    expected.every(k => Object.hasOwn(value, k));
+  const validCopy = copy => keys(copy, creativeKeys) &&
+    creativeKeys.every(k => typeof copy[k] === "string") && hasCreative(copy);
+  const r = project.briefReview;
+  let revision = 0;
+  if (!keys(r, ["status", "submission", "approvals"]) ||
+      !["draft", "inReview", "approved"].includes(r.status) ||
+      !(project.reviewWarning === null || typeof project.reviewWarning === "string") ||
+      !Array.isArray(r.approvals) ||
+      !r.approvals.every((a, i) => {
+        if (!keys(a, ["number", "revision", "creative"]) || a.number !== i + 1 ||
+            !Number.isInteger(a.revision) || a.revision <= revision ||
+            a.revision > project.revision || !validCopy(a.creative)) return false;
+        revision = a.revision;
+        return true;
+      }) ||
+      (r.status === "inReview" ? !validCopy(r.submission) ||
+        !sameCreative(r.submission, project) : r.submission !== null) ||
+      (r.status === "approved" && (!r.approvals.length ||
+        !sameCreative(r.approvals.at(-1).creative, project)))) {
+    throw Error("Invalid brief review response. Reload before editing.");
+  }
+}
+function copyText(content, current) {
+  const empty = creativeKeys.filter(key => content[key] === "" && (!current || current[key] === ""));
+  const fields = creativeKeys.filter(key => !empty.includes(key)).map(key => {
+    const value = content[key];
+    const changed = current && value !== current[key];
+    return '<section class="review-field"><h3>' + creativeLabels[key] + '</h3>' +
+      '<p>' + (value === "" ? '<em>Empty</em>' : esc(value)) + '</p>' +
+      (changed ? '<strong>Current</strong><p>' +
+        (current[key] === "" ? '<em>Cleared</em>' : esc(current[key])) + '</p>' : '') + '</section>';
+  }).join("");
+  return fields + (!current && empty.length ?
+    '<p class="muted review-empty">Empty fields · ' + empty.map(key => creativeLabels[key]).join(", ") + '</p>' : "");
+}
+function reviewControls() {
+  const r = p.briefReview;
+  const disabled = reviewReloadRequired;
+  const action = (name, label, extra = false) =>
+    '<button type="button" data-a="brief-review-' + name + '"' +
+    (disabled || extra ? ' disabled' : '') + '>' + label + '</button>';
+  return '<div class="brief-review"><div class="row review-buttons">' +
+    '<span class="review-status">' + ({draft: "Draft", inReview: "In Review", approved: "Approved"}[r.status]) + '</span>' +
+    (r.status === "draft" ? action("submit", "Submit for review", !hasCreative(p)) :
+     r.status === "inReview" ? action("request-changes", "Request changes") +
+       action("inspect", "Approve this brief") : '') + '</div>' +
+    '<p class="muted">Creative changes reopen review.</p>' +
+    (p.reviewWarning ? '<p role="status">' + esc(p.reviewWarning) + '</p>' : '') +
+    (reviewReloadRequired ? '<p role="alert">Review result uncertain. Reload the project before deciding again. ' +
+      btn("reload", "Reload project") + '</p>' : '') + '</div>';
+}
+function approvalHistory() {
+  const approvals = p.briefReview.approvals;
+  if (!approvals.length) return "";
+  return '<details class="approval-history"><summary>Approval history · ' + approvals.length + '</summary>' +
+    [...approvals].reverse().map(a => '<details><summary>Approval ' + a.number +
+      (a === approvals.at(-1) ? ' · Latest' : '') + ' · Revision ' + a.revision +
+      '</summary>' + copyText(a.creative, p) + '</details>').join("") + '</details>';
+}
+function inspectReview() {
+  if (saving || loading || editor || reviewReloadRequired || p.briefReview.status !== "inReview") return;
+  reviewSession = { project: pid, revision: p.revision };
+  $("dialog").innerHTML = '<div class="review-inspection"><h2>Approve submitted brief?</h2>' +
+    '<p>Approval records this saved creative direction.</p>' + copyText(p.briefReview.submission) +
+    '<div class="row spread"><button type="button" data-a="cancel">Cancel</button>' +
+    '<button type="button" class="gold" data-a="brief-review-approve">Approve this brief</button></div></div>';
+  $("dialog").showModal();
+}
+async function decideBrief(action) {
+  if (loading || saving || editor || reviewReloadRequired) return;
+  const project = pid, revision = p.revision;
+  if (action === "approve" && (!reviewSession || reviewSession.project !== project ||
+      reviewSession.revision !== revision)) return;
+  if (action === "submit" ? p.briefReview.status !== "draft" || !hasCreative(p) :
+      !["request-changes", "approve"].includes(action) || p.briefReview.status !== "inReview") return;
+  const previous = p.briefReview, content = creativeContent(p);
+  freezeEditor(true);
+  try {
+    const updated = await api("/save", {project, revision, op: "briefReview", action});
+    if (pid !== project) return;
+    validateProject(updated);
+    const expected = {submit: "inReview", "request-changes": "draft", approve: "approved"}[action];
+    const next = updated.briefReview;
+    if (updated.revision !== revision + 1 || next.status !== expected ||
+        !sameCreative(content, updated) ||
+        next.approvals.length !== previous.approvals.length + (action === "approve" ? 1 : 0) ||
+        !previous.approvals.every((a, i) => next.approvals[i].number === a.number &&
+          next.approvals[i].revision === a.revision && sameCreative(next.approvals[i].creative, a.creative)) ||
+        (action === "approve" && next.approvals.at(-1).revision !== updated.revision)) {
+      throw Error("Unexpected review result.");
+    }
+    installProject(updated);
+    reviewSession = null;
+    $("dialog").close();
+    notify("Brief review saved");
+  } catch (err) {
+    if (pid !== project) return;
+    reviewReloadRequired = true;
+    reviewSession = null;
+    $("dialog").close();
+    render();
+    notify(err.message + " Reload the project before deciding again.");
+  } finally {
+    freezeEditor(false);
+    if (pid === project) render();
+  }
+}
 function editSection(id) {
   return `<button data-a="section-${id}" class="plain" aria-label="Edit ${sections[id][0]}">Edit</button>`;
 }
@@ -391,12 +520,14 @@ function brief() {
   return `<div class="brief-page"><div class="brief-opening"><div class="brief-lead">
     <div class="row brief-kicker"><p class="brief-eyebrow">Creative brief</p><p class="brief-meta">${duration(delivery.targetFrames)} · ${esc(delivery.fps)} fps · ${format}</p></div>
     <h1>${esc(p.title)}</h1>
+    ${reviewControls()}
     <div class="row spread"><h2>Concept</h2>${editSection("concept")}</div>${treatment}
     ${p.desiredEmotionalResponse.trim() ? `<div class="row spread"><h2>Intended feeling</h2>${editSection("intent")}</div><p class="brief-feeling">${esc(p.desiredEmotionalResponse)}</p>` : ""}
     </div>${workingArea()}</div>
     ${["intent", "story", "image", "sound", "constraints", "continuity"].map(briefSection).join("")}
     <section class="brief-section"><h3>References</h3><div class="refs">${references}</div></section>
     ${briefSection("delivery")}
+    ${approvalHistory()}
     <section class="brief-section"><h3>Actual delivery</h3><p>Target · ${clock(delivery.targetFrames)} at ${esc(delivery.fps)} fps · ${format}</p></section>
     </div>`;
 }
@@ -460,6 +591,7 @@ function discardEditor() {
   if (saving || loading) return false;
   if (editor && Object.keys(editorPatch()).length && !confirm("Discard unsaved brief edits?")) return false;
   editor = null;
+  reviewSession = null;
   $("dialog").close();
   return true;
 }
@@ -467,6 +599,12 @@ function freezeEditor(locked) {
   saving = locked;
   $("dialog").querySelectorAll("button, textarea, input").forEach(el => el.disabled = locked);
   $("#projects").disabled = locked;
+  document.querySelectorAll(".review-buttons button").forEach(el => {
+    if (locked) { el.dataset.wasDisabled = String(el.disabled); el.disabled = true; }
+    else if (el.dataset.wasDisabled !== undefined) {
+      el.disabled = el.dataset.wasDisabled === "true"; delete el.dataset.wasDisabled;
+    }
+  });
 }
 async function submitSection() {
   if (saving || loading || !editor || editor.reloadRequired) return;
@@ -540,9 +678,14 @@ document.onclick = async (e) => {
   const a = e.target.closest("[data-a]")?.dataset.a;
   if (!a) return;
   if (saving) return;
-  if (a === "reload") return load(pid);
+  if (a === "reload") return load(pid || $("#projects").value);
   if (loading) return;
   if (a === "cancel") return discardEditor();
+  if (a.startsWith("brief-review-")) {
+    if (editor) return;
+    const action = a.slice(13);
+    return action === "inspect" ? inspectReview() : decideBrief(action);
+  }
   if (editor) {
     if (a === "question-add") addQuestion("", true);
     else if (a === "question-remove") {
@@ -635,7 +778,7 @@ document.oninput = (e) => {
   if (!editor.reloadRequired) showEditorStatus(Object.keys(editorPatch()).length ? "Unsaved edits" : "");
 };
 $("dialog").oncancel = (e) => {
-  if (saving || editor) { e.preventDefault(); discardEditor(); }
+  if (saving || editor || reviewSession) { e.preventDefault(); discardEditor(); }
 };
 window.onbeforeunload = (e) => {
   if (saving || (editor && Object.keys(editorPatch()).length)) {
