@@ -324,7 +324,7 @@ function shots() {
      : ""
  }
  <hr><strong>Feedback</strong>
- <div class="row">${btn("note-shot", "Shot observation")}${t && mode === "Take" ?
+ <div class="row shot-feedback-actions">${btn("note-shot", "Shot observation")}${t && mode === "Take" ?
    btn("note-take", "Take observation") + btn("correction", "Request correction") : ""}</div>
  ${feedbackGroups(s.id)}
  <details ${t ? "" : "open"}><summary>Shot direction</summary><p>${esc(s.direction || "No direction yet.")}</p></details></aside></div>
