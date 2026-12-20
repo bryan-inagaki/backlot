@@ -208,6 +208,14 @@ def activity_record(p):
                      ("deferred", "open"), ("resolved", "open")), error)
         require(set(entry) == {"revision", "op", *schema}
                 and all(check(entry[key]) for key, check in schema.items()), error)
+        if entry["op"] == "feedbackTransition":
+            require(entry["item"] < expected, error)
+            if entry["item"] > baseline:
+                creation = entries[entry["item"] - baseline - 1]
+                require(creation["op"] in ("review", "correction")
+                        and creation.get("item") == entry["item"]
+                        and creation["shot"] == entry["shot"]
+                        and creation["take"] == entry["take"], error)
         if entry["op"] == "plan":
             require(("frames" in entry["fields"]) == (entry["previousFrames"] != entry["frames"]), error)
         elif entry["op"] == "review" and entry["clearedSelection"] is not None:

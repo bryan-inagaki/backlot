@@ -470,7 +470,7 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
       if (!html.includes("Correction") || !html.includes("Flag") ||
           !html.includes("Context unavailable") || !html.includes("&lt;literal&gt;"))
         throw Error("Missing feedback groups or unsafe observation");
-      await click({a:"feedback-context",shot:"09",take:"b"});
+      await click({a:"feedback-context",shot:JSON.stringify("09"),take:JSON.stringify("b")});
       if (tab !== 0 || current().id !== "09" || tid !== "b") throw Error("Wrong context");
       const controls = $("main").innerHTML;
       if (!controls.includes("Shot observation") || !controls.includes("Take observation") ||
@@ -505,7 +505,7 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
       setFailure("");
       await click({a:"reload"});
       if (reviewReloadRequired || feedbackDraft || $("dialog").open) throw Error("Reload did not clear recovery state");
-      await click({a:"feedback-context",shot:"09",take:"b"});
+      await click({a:"feedback-context",shot:JSON.stringify("09"),take:JSON.stringify("b")});
       await click({a:"note-take"});
       setDraft("Network draft");
       setFailure("network");
@@ -515,6 +515,23 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
         throw Error("Failed save lost draft");
       await submit();
       if (requests.length !== 5) throw Error("Retried failed result");
+      setFailure("");
+      await click({a:"reload"});
+      const legacy = p.shots[1];
+      const cr = "legacy" + String.fromCharCode(13), lf = "legacy" + String.fromCharCode(10);
+      legacy.takes.push({...legacy.takes[0],id:cr}, {...legacy.takes[0],id:lf});
+      legacy.notes.push({text:"Carriage return target",take:cr});
+      await click({a:"tab3"});
+      const legacyMarkup = $("main").innerHTML.split("Carriage return target")[1];
+      const attrs = legacyMarkup.match(/data-shot="([^"]*)" data-take="([^"]*)"/);
+      const decodeAttribute = value => value.replaceAll(String.fromCharCode(13), String.fromCharCode(10))
+        .replaceAll("&quot;", '"').replaceAll("&amp;", "&");
+      await click({a:"feedback-context",shot:decodeAttribute(attrs[1]),take:decodeAttribute(attrs[2])});
+      if (tid !== cr) throw Error("Legacy context navigated to another take");
+      legacy.takes.push({...legacy.takes.at(-2)});
+      await click({a:"correction"});
+      if ($("dialog").open || !$("output").textContent.includes("ambiguous"))
+        throw Error("Ambiguous correction target was not explained");
     })()
   `, context);
 })().catch(error => { console.error(error); process.exitCode = 1; });
@@ -594,7 +611,41 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
         self.assertEqual(b.load("test")["feedback"], p["feedback"])
         self.assertEqual(visible["shots"][1]["selected"], "a")
         self.assertNotIn("activity", visible)
-        self.assertEqual(b.changes(p, 0)["entries"][2]["item"], flag)
+        reloaded = b.load("test")
+        self.assertEqual(reloaded["feedback"], p["feedback"])
+        entries = b.changes(reloaded, 0)["entries"]
+        self.assertEqual(entries[:5], [
+            dict(revision=1, op="note", shot="09", take=None, note="Shot observation"),
+            dict(revision=2, op="correction", shot="09", take="a", item=2,
+                 text="<script>literal</script>", state="open"),
+            dict(revision=3, op="review", shot="09", take="b", item=3, state="open",
+                 previousStatus="approved", status="changes", clearedSelection="b"),
+            dict(revision=4, op="feedbackTransition", shot="09", take="a", item=2,
+                 previousState="open", state="deferred"),
+            dict(revision=5, op="feedbackTransition", shot="09", take="b", item=3,
+                 previousState="open", state="resolved"),
+        ])
+        self.assertEqual(entries[5], dict(revision=6, op="review", shot="09", take="b", item=6,
+                         state="open", previousStatus="changes", status="changes", clearedSelection=None))
+        self.assertEqual(entries[6], dict(revision=7, op="feedbackTransition", shot="09", take="b",
+                         item=6, previousState="open", state="deferred"))
+        self.assertEqual(entries[8], dict(revision=9, op="feedbackTransition", shot="09", take="a",
+                         item=2, previousState="deferred", state="open"))
+        self.assertEqual(entries[10:13], [
+            dict(revision=11, op="correction", shot="09", take="a", item=11,
+                 text="First selected correction", state="open"),
+            dict(revision=12, op="correction", shot="09", take="a", item=12,
+                 text="Independent correction", state="open"),
+            dict(revision=13, op="feedbackTransition", shot="09", take="a", item=12,
+                 previousState="open", state="resolved"),
+        ])
+        # A transition must reference its actual prior creation within the known history.
+        for item, take in ((1, "a"), (2, "b")):
+            invalid_activity = json.loads(json.dumps(reloaded))
+            transition = invalid_activity["activity"]["entries"][3]
+            transition.update(item=item, take=take)
+            with self.assertRaises(ValueError):
+                b.changes(invalid_activity, 0)
         invalid = dict(p)
         invalid["feedback"] = p["feedback"] + [p["feedback"][0]]
         with self.assertRaises(ValueError):
@@ -768,6 +819,10 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
             dict(op="briefPatch", fields=[]),
             dict(op="briefPatch", fields=["continuity", "brief"]),
             dict(op="add", shot="", frames=24),
+            dict(op="feedbackTransition", shot="01", take="a", item=999,
+                 previousState="open", state="deferred"),
+            dict(op="feedbackTransition", shot="01", take="a", item=5,
+                 previousState="open", state="deferred"),
             dict(op="note", shot="01", take=None, note=""),
             dict(op="note", shot="01", take="", note="text"),
             dict(op="note", shot="01", take=None, note=" " * 3),

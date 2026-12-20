@@ -354,8 +354,8 @@ function feedbackGroups(shot) {
   return groups.map(([label, items]) => '<section class="feedback-group"><h3>' + label +
     "</h3>" + (items.length ? items.map(item => {
       const available = context(p, item.shot, item.take);
-      const attrs = ' data-shot="' + esc(item.shot) + '"' +
-        (item.take != null ? ' data-take="' + esc(item.take) + '"' : "");
+      const attrs = ' data-shot="' + esc(JSON.stringify(item.shot)) + '"' +
+        (item.take != null ? ' data-take="' + esc(JSON.stringify(item.take)) + '"' : "");
       const blocked = item.kind === "flag" && item.state === "resolved" && work.some(x =>
         x.kind === "flag" && x.state !== "resolved" && x.shot === item.shot && x.take === item.take);
       const actions = {open: ["defer", "resolve"], deferred: ["resolve", "reopen"], resolved: blocked ? [] : ["reopen"]};
@@ -374,7 +374,7 @@ function feedback() {
 function feedbackModal(action) {
   if (reviewReloadRequired) return;
   const shot = current()?.id, take = action === "note-shot" ? null : tid;
-  if (!context(p, shot, take)) return;
+  if (!context(p, shot, take)) return notify("Feedback target is missing or ambiguous.");
   feedbackDraft = {shot, id: take, op: action === "correction" ? "correction" : "note"};
   $("dialog").innerHTML = '<form id="feedback-editor"><h2>' +
     (action === "correction" ? "Request correction" : "Add observation") + '</h2><p>Shot ' +
@@ -805,7 +805,9 @@ document.onclick = async (e) => {
   if (a === "browse-prev" || a === "browse-next") return browseQuestion(a === "browse-prev" ? -1 : 1);
   if (["note-shot", "note-take", "correction"].includes(a)) return feedbackModal(a);
   if (a === "feedback-context") {
-    const {shot, take} = e.target.closest("[data-a]").dataset;
+    const dataset = e.target.closest("[data-a]").dataset;
+    const shot = JSON.parse(dataset.shot);
+    const take = dataset.take === undefined ? null : JSON.parse(dataset.take);
     const s = context(p, shot, take);
     if (!s) return;
     tab = 0;
