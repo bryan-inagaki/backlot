@@ -5,3 +5,5 @@
 projects/
 
 __pycache__/
+# temper run records (local only)
+.temper/
