@@ -586,3 +586,10 @@ dialog:has(.review-inspection) {
   max-height: 88vh;
   overflow-y: auto;
 }
+
+.feedback-group { margin-block: 1rem; }
+.feedback-item { border-top: 1px solid var(--line, #444); padding-block: .8rem; }
+.feedback-item p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.feedback-item .row { flex-wrap: wrap; }
+
+nav { flex-wrap: wrap; }

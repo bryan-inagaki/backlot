@@ -404,6 +404,117 @@ class Brief(unittest.TestCase):
         self.assertEqual(decide(10, "request-changes")[1]["briefReview"]["status"], "draft")
         self.assertEqual(b.load("test")["shots"], populated["shots"])
 
+    def test_feedback_controls(self):
+        p = b.load("test")
+        s = b.shot("09", "Corner", 24, "")
+        s["takes"] = [dict(id="a", status="approved", seconds=1, width=1920, height=1080),
+                      dict(id="b", status="changes", seconds=1, width=1920, height=1080)]
+        s["selected"] = "a"
+        s["notes"] = [{"text": "<literal>", "take": "missing"}]
+        p["shots"] = [b.shot("10", "Finish", 24, ""), s]
+        p["revision"] = 2
+        p["feedback"] = [
+            dict(id=1, createdRevision=1, kind="correction", text="Needs work", shot="09", take="a", state="open"),
+            dict(id=2, createdRevision=2, kind="flag", text="Needs work", shot="09", take="b", state="open"),
+        ]
+        script = r"""
+const fs = require("node:fs"), vm = require("node:vm");
+const project = JSON.parse(fs.readFileSync(0, "utf8"));
+const nodes = new Map();
+const document = {
+  querySelector(key) { if (!nodes.has(key)) nodes.set(key, {}); return nodes.get(key); },
+  querySelectorAll() { return []; }
+};
+const context = vm.createContext({document, window:{}, project, AbortController,
+  fetch: async url => ({ok:true, json:async () => url === "/projects" ? [{id:"test",title:"Test"}] : project}),
+  setTimeout() {}, clearTimeout() {}});
+vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
+(async () => {
+  await new Promise(resolve => setImmediate(resolve));
+  await vm.runInContext(`
+    (async () => {
+      const click = dataset => document.onclick({target:{closest:() => ({dataset})}});
+      await click({a:"tab3"});
+      const html = $("main").innerHTML;
+      if (!html.includes("Correction") || !html.includes("Flag") ||
+          !html.includes("Context unavailable") || !html.includes("&lt;literal&gt;"))
+        throw Error("Missing feedback groups or unsafe observation");
+      await click({a:"feedback-context",shot:"09",take:"b"});
+      if (tab !== 0 || current().id !== "09" || tid !== "b") throw Error("Wrong context");
+      const controls = $("main").innerHTML;
+      if (!controls.includes("Shot observation") || !controls.includes("Take observation") ||
+          !controls.includes("Request correction")) throw Error("Missing capture controls");
+    })()
+  `, context);
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+        result = subprocess.run(["node", "-e", script, str(b.ROOT / "web/app.js")],
+                                input=json.dumps(b.public("test", p)[0]).encode(),
+                                capture_output=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+
+    def test_feedback_lifecycle(self):
+        p = b.load("test")
+        first = b.shot("09", "Corner", 24, "")
+        first["takes"] = [dict(id="a", status="approved"), dict(id="b", status="approved")]
+        first["selected"] = "b"
+        first["notes"] = [{"text": "Legacy", "take": "missing", "path": "/secret.exe"}]
+        p["shots"] = [first, b.shot("10", "Finish", 24, "")]
+        b.store("test", p)
+
+        def save(op, **fields):
+            return b.mutate("test", lambda latest: b.change(latest, dict(
+                project="test", revision=latest["revision"], op=op, **fields)))
+
+        save("note", shot="09", id=None, note="Shot observation")
+        p = save("correction", shot="09", id="a", note="<script>literal</script>")
+        correction = p["feedback"][0]["id"]
+        p = save("review", shot="09", id="b", status="changes")
+        flag = p["feedback"][1]["id"]
+        self.assertIsNone(p["shots"][0]["selected"])
+        self.assertEqual(p["shots"][0]["takes"][0]["status"], "approved")
+        p["shots"].reverse()
+        b.store("test", p)
+        p = save("feedbackTransition", item=correction, action="defer")
+        p = save("feedbackTransition", item=flag, action="resolve")
+        p = save("review", shot="09", id="b", status="changes")
+        new_flag = p["feedback"][-1]["id"]
+        self.assertNotEqual(flag, new_flag)
+        p = save("feedbackTransition", item=new_flag, action="defer")
+        p = save("review", shot="09", id="b", status="changes")
+        self.assertEqual(len(p["feedback"]), 3)
+        self.assertEqual(p["feedback"][-1]["state"], "deferred")
+        with self.assertRaises(ValueError):
+            save("feedbackTransition", item=flag, action="reopen")
+        self.assertEqual(b.load("test"), p)
+        p = save("feedbackTransition", item=correction, action="reopen")
+        p = save("select", shot="09", id="a")
+        visible, files = b.public("test", p)
+        self.assertEqual(visible["feedback"][0]["text"], "<script>literal</script>")
+        self.assertEqual(visible["shots"][1]["notes"][0], {"text": "Legacy", "take": "missing"})
+        self.assertFalse(files)
+        with self.assertRaises(ValueError):
+            b.mutate("test", lambda latest: b.change(latest, dict(
+                project="test", revision=p["revision"] - 1, op="feedbackTransition",
+                item=correction, action="resolve")))
+        with patch.object(b, "store", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                save("feedbackTransition", item=correction, action="resolve")
+        self.assertEqual(b.load("test"), p)
+        path = self.root / "replacement.mp4"
+        path.touch()
+        with patch.object(b, "probe", return_value={"seconds": 1}), \
+             patch.object(b, "poster", return_value="thumbs/private.jpg"):
+            b.attach_take("test", "09", path, "replacement")
+        self.assertEqual(b.load("test")["feedback"], p["feedback"])
+        self.assertEqual(visible["shots"][1]["selected"], "a")
+        self.assertNotIn("activity", visible)
+        self.assertEqual(b.changes(p, 0)["entries"][2]["item"], flag)
+        invalid = dict(p)
+        invalid["feedback"] = p["feedback"] + [p["feedback"][0]]
+        with self.assertRaises(ValueError):
+            b.public("test", invalid)
+
     def test_project_activity(self):
         project = b.load("test")
         first = b.shot("09", "Corner", 24, "Pan")
@@ -456,7 +567,7 @@ class Brief(unittest.TestCase):
             dict(revision=1, op="plan", shot="09", previousFrames=24, frames=36, fields=["frames"]),
             dict(revision=2, op="note", shot="09", take="a", note=note),
             dict(revision=3, op="review", shot="09", take="b", previousStatus="approved",
-                 status="changes", clearedSelection="b"),
+                 status="changes", clearedSelection="b", item=3, state="open"),
             dict(revision=4, op="attach", shot="09", take="c", status="unreviewed"),
         ]
         self.assertEqual(entries(), expected)

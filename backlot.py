@@ -98,6 +98,57 @@ def expect_revision(p, value):
             "Project changed. Reread or refresh before saving.")
 
 
+FEEDBACK_FIELDS = ("id", "kind", "text", "shot", "take", "createdRevision", "state")
+FEEDBACK_STATES = ("open", "deferred", "resolved")
+FLAG_TEXT = "Needs work"
+
+
+def target(items, uid):
+    matches = [item for item in items if item["id"] == uid]
+    require(len(matches) == 1 and isinstance(uid, str) and bool(uid.strip()),
+            "Missing or ambiguous feedback target.")
+    return matches[0]
+
+
+def feedback_record(p):
+    items = p.get("feedback", [])
+    error = "Invalid project feedback. Restore a valid project backup before continuing."
+    require(isinstance(items, list), error)
+    ids, flags = set(), set()
+    for item in items:
+        require(isinstance(item, dict) and all(key in item for key in FEEDBACK_FIELDS), error)
+        require(type(item["id"]) is int and item["id"] == item["createdRevision"]
+                and type(item["createdRevision"]) is int
+                and 0 < item["id"] <= current_revision(p) and item["id"] not in ids
+                and item["kind"] in ("correction", "flag")
+                and isinstance(item["text"], str) and 0 < len(item["text"]) <= 4000
+                and item["text"] == item["text"].strip()
+                and (item["kind"] != "flag" or item["text"] == FLAG_TEXT)
+                and item["state"] in FEEDBACK_STATES, error)
+        s = target(p["shots"], item["shot"])
+        target(s["takes"], item["take"])
+        ids.add(item["id"])
+        if item["kind"] == "flag" and item["state"] != "resolved":
+            pair = (item["shot"], item["take"])
+            require(pair not in flags, error)
+            flags.add(pair)
+    return items
+
+
+def new_feedback(p, kind, text, shot, take):
+    n = current_revision(p) + 1
+    item = dict(id=n, kind=kind, text=text, shot=shot, take=take,
+                createdRevision=n, state="open")
+    p.setdefault("feedback", []).append(item)
+    return item
+
+
+def unresolved_flag(p, shot, take):
+    return any(item["kind"] == "flag" and item["state"] != "resolved"
+               and item["shot"] == shot and item["take"] == take
+               for item in feedback_record(p))
+
+
 def activity_record(p):
     n = current_revision(p)
     record = p.get("activity", {"baseline": n, "entries": []})
@@ -112,6 +163,7 @@ def activity_record(p):
     identifier = lambda v: text(v) and bool(v.strip())
     optional_id = lambda v: v is None or identifier(v)
     note = lambda v: text(v) and 0 < len(v) <= 4000 and v == v.strip()
+    item_id = lambda v: type(v) is int and v > 0
     frames = lambda v: type(v) is int and v > 0
     status = lambda v: v in STATES
     def fields(allowed):
@@ -125,6 +177,11 @@ def activity_record(p):
         "note": {"shot": identifier, "take": optional_id, "note": note},
         "review": {"shot": identifier, "take": identifier, "previousStatus": status,
                    "status": status, "clearedSelection": optional_id},
+        "correction": {"shot": identifier, "take": identifier, "item": item_id,
+                       "text": note, "state": lambda v: v == "open"},
+        "feedbackTransition": {"shot": identifier, "take": identifier, "item": item_id,
+                               "previousState": lambda v: v in FEEDBACK_STATES,
+                               "state": lambda v: v in FEEDBACK_STATES},
         "select": {"shot": identifier, "previous": optional_id, "selected": identifier},
         "mix": {"previous": optional_id, "selected": identifier},
         "export": {"previous": optional_id, "selected": identifier},
@@ -140,6 +197,15 @@ def activity_record(p):
                 and entry["revision"] == expected and text(entry.get("op"))
                 and entry["op"] in schemas, error)
         schema = schemas[entry["op"]]
+        if entry["op"] == "review" and "item" in entry:
+            schema = dict(schema, item=item_id, state=lambda v: v == "open")
+            require(entry.get("status") == "changes" and entry["item"] == expected, error)
+        if entry["op"] == "correction":
+            require(entry.get("item") == expected, error)
+        if entry["op"] == "feedbackTransition":
+            require((entry.get("previousState"), entry.get("state")) in
+                    (("open", "deferred"), ("open", "resolved"), ("deferred", "resolved"),
+                     ("deferred", "open"), ("resolved", "open")), error)
         require(set(entry) == {"revision", "op", *schema}
                 and all(check(entry[key]) for key, check in schema.items()), error)
         if entry["op"] == "plan":
@@ -171,11 +237,13 @@ def mutate(pid, apply):
         activity["entries"].append(dict(event, revision=n + 1))
         p["activity"] = activity
         activity_record(p)
+        feedback_record(p)
         store(pid, p)
         return p
 
 
 def brief_record(p):
+    feedback_record(p)
     record = {"revision": current_revision(p)}
     for key in TEXT_FIELDS:
         value = p.get(key, "")
@@ -341,7 +409,11 @@ def shot(uid, title, frames, direction):
 
 def change(p, data):
     expect_revision(p, data.get("revision"))
+    feedback_record(p)
     op = data["op"]
+    require(not {"feedback", "state", "kind", "createdRevision", "item"} & data.keys()
+            or (op == "feedbackTransition" and set(data) ==
+                {"project", "revision", "op", "item", "action"}), "Protected feedback metadata.")
     require(not {"briefReview", "reviewWarning", "submission", "approvals"} & data.keys()
             and (op == "review" or "status" not in data),
             "Review metadata is protected.")
@@ -350,7 +422,23 @@ def change(p, data):
         return review_brief(p, data["action"], data["revision"])
     event = dict(op=op)
     shots = p["shots"]
-    if op == "add":
+    if op == "feedbackTransition":
+        require(set(data) == {"project", "revision", "op", "item", "action"}
+                and type(data["item"]) is int, "Invalid feedback action.")
+        item = next((x for x in feedback_record(p) if x["id"] == data["item"]), None)
+        require(item is not None, "Unknown feedback item.")
+        previous = item["state"]
+        action = data["action"]
+        transitions = {"defer": ("open", "deferred"), "resolve": (("open", "deferred"), "resolved"),
+                       "reopen": (("deferred", "resolved"), "open")}
+        require(isinstance(action, str) and action in transitions, "Unknown feedback action.")
+        allowed, state = transitions[action]
+        require(previous in ((allowed,) if isinstance(allowed, str) else allowed), "Invalid feedback transition.")
+        if item["kind"] == "flag" and previous == "resolved" and state == "open":
+            require(not unresolved_flag(p, item["shot"], item["take"]), "An unresolved flag already exists.")
+        item["state"] = state
+        event.update(item=item["id"], shot=item["shot"], take=item["take"], previousState=previous, state=state)
+    elif op == "add":
         uid = f"{len(shots) + 1:02}"
         require(not any(x["id"] == uid for x in shots), "Duplicate shot ID.")
         shots.append(shot(uid, data["title"], data["frames"], data["direction"]))
@@ -406,12 +494,20 @@ def change(p, data):
             event.update(previousFrames=s["frames"], frames=updated["frames"], fields=fields)
             for k in fields:
                 s[k] = updated[k]
-        elif op == "note":
+        elif op in ("note", "correction"):
+            require(isinstance(data.get("note"), str), "Enter feedback text.")
             note = data["note"].strip()
             require(0 < len(note) <= 4000, "Enter a note (up to 4000 characters).")
-            take = pick(s["takes"], data["id"])["id"] if data.get("id") else None
-            s["notes"].append(dict(text=note, take=take))
-            event.update(note=note, take=take)
+            s = target(shots, data["shot"])
+            take = target(s["takes"], data["id"])["id"] if data.get("id") is not None else None
+            if op == "correction":
+                require(set(data) == {"project", "revision", "op", "shot", "id", "note"}
+                        and take is not None, "Correction requires a take target.")
+                item = new_feedback(p, "correction", note, s["id"], take)
+                event.update(item=item["id"], text=note, state="open", take=take)
+            else:
+                s["notes"].append(dict(text=note, take=take))
+                event.update(note=note, take=take)
         elif op == "review":
             take = pick(s["takes"], data["id"])
             require(data["status"] in STATES, "Unknown review state.")
@@ -421,6 +517,12 @@ def change(p, data):
             if take["status"] != "approved" and s["selected"] == take["id"]:
                 event["clearedSelection"] = s["selected"]
                 s["selected"] = None
+            if data["status"] == "changes":
+                target(shots, s["id"])
+                target(s["takes"], take["id"])
+                if not unresolved_flag(p, s["id"], take["id"]):
+                    item = new_feedback(p, "flag", FLAG_TEXT, s["id"], take["id"])
+                    event.update(item=item["id"], state="open")
         elif op == "select":
             take = pick(s["takes"], data["id"])
             require(
@@ -737,7 +839,17 @@ def public(pid, p):
 
     brief = brief_record(p)
     # Questions are notes, including opaque legacy entries, never media.
-    record = walk({key: value for key, value in p.items() if key not in ("openQuestions", "briefReview", "reviewWarning", "history", "activity")})
+    record = walk({key: value for key, value in p.items() if key not in ("openQuestions", "briefReview", "reviewWarning", "history", "activity", "feedback", "shots")})
+    record["feedback"] = [{key: item[key] for key in FEEDBACK_FIELDS} for item in feedback_record(p)]
+    record["shots"] = []
+    for s in p["shots"]:
+        visible = walk({key: value for key, value in s.items() if key != "notes"})
+        visible["notes"] = [
+            dict(text=n["text"], **({"take": n["take"] if isinstance(n["take"], str) else ""}
+                                    if n.get("take") is not None else {}))
+            for n in s.get("notes", []) if isinstance(n, dict) and isinstance(n.get("text"), str)
+        ]
+        record["shots"].append(visible)
     questions = brief["openQuestions"]
     record.update({key: brief[key] for key in TEXT_FIELDS})
     record["openQuestions"] = [

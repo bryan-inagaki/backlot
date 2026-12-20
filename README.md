@@ -184,3 +184,20 @@ The command reads the saved project without modifying it. Each accepted studio
 or CLI save records an operation and its affected IDs or edited field names,
 including unchanged saves. Approval snapshots are available through
 `brief approvals` and `brief inspect`.
+
+### Feedback inbox
+
+In Shots, choose **Shot observation** or **Take observation** to save a note
+on the visible target. Choose **Request correction** to record tracked work
+on the displayed take. Saving **Needs work** also opens a flag for that take,
+unless it already has an unresolved flag.
+
+Open **Feedback** to review open, deferred and resolved work alongside
+observations. **Open in Shots** returns to the original shot and take.
+Use **Defer**, **Resolve** or **Reopen** to manage tracked work. These actions
+leave the take review and selection alone. A later take review or attachment
+keeps existing feedback, including resolved items. If a save fails, copy
+any draft text and reload the project before trying again.
+
+Feedback creations and transitions are recorded in the existing
+`python3 backlot.py changes PROJECT --since N` activity report.
