@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "title": "",
+  "brief": "",
+  "stage": "discovery",
+  "delivery": {"fps": null, "width": null, "height": null, "targetFrames": null},
+  "references": [],
+  "continuity": [],
+  "shots": [],
+  "audio": {"stems": [], "mixes": [], "selectedMix": null},
+  "exports": [],
+  "selectedExport": null,
+  "openQuestions": [],
+  "nextAction": ""
+}
