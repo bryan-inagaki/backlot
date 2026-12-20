@@ -82,9 +82,19 @@ class Brief(unittest.TestCase):
     def test_cli_round_trip(self):
         result = self.update(0, {"intent": "  café\r\n", "openQuestions": ["one\ntwo"]})
         self.assertEqual(json.loads(result.stdout), {"revision": 1})
+        partial = json.loads(self.cli("brief", "show", "test").stdout)
+        self.assertEqual(partial["intent"], "  café\r\n")
+        self.assertEqual(partial["openQuestions"], ["one\ntwo"])
+        self.assertEqual(partial["brief"], "  概念\r\n")
+        self.assertEqual(partial["revision"], 1)
         complete = {key: key + " ✨" for key in b.BRIEF_FIELDS}
         complete.update(brief="\n  original\r\n", nextAction="")
         self.assertEqual(self.update(1, complete).returncode, 0)
+        record = json.loads(self.cli("brief", "show", "test").stdout)
+        for key, expected in complete.items():
+            self.assertEqual(record[key], expected)
+        self.assertEqual(record["openQuestions"], ["one\ntwo"])
+        self.assertEqual(record["revision"], 2)
         self.assertEqual(self.update(2, {"intent": "", "openQuestions": []}).returncode, 0)
         record = json.loads(self.cli("brief", "show", "test").stdout)
         complete.update(intent="", openQuestions=[])
@@ -103,6 +113,20 @@ class Brief(unittest.TestCase):
         for key in (*b.BRIEF_FIELDS, "revision", "nextAction"):
             p.pop(key)
         p.update(openQuestions=["first", 5], unknown={"nested": [1]}, continuity=["a\nb", " z "])
+        p["references"] = [
+            {"label": "Legacy", "path": "/fake/front.jpg"},
+            {"id": "rear", "label": "Rear", "path": "/fake/rear.jpg", "custom": "keep"},
+        ]
+        take = {"id": "v1", "path": "/fake/take.mp4", "status": "approved"}
+        shot = b.shot("01", "Existing shot", 24, "Static")
+        shot.update(takes=[take], selected="v1", custom={"preserve": True})
+        p["shots"] = [shot]
+        p["audio"].update(mixes=[{"id": "mix", "path": "/fake/mix.m4a"}], selectedMix="mix")
+        p["exports"] = [{"id": "film", "path": "/fake/export.mp4", "status": "approved"}]
+        p["selectedExport"] = "film"
+        p["history"] = [{"op": "review", "id": "v1"}]
+        preserved = ("openQuestions", "unknown", "continuity", "references", "shots",
+                     "audio", "exports", "selectedExport")
         b.store("test", p)
         original = (b.folder("test") / "project.json").read_bytes()
         result = self.cli("brief", "show", "test")
@@ -113,13 +137,53 @@ class Brief(unittest.TestCase):
         self.assertEqual((b.folder("test") / "project.json").read_bytes(), original)
         self.assertNotEqual(self.update(0, {"openQuestions": []}).returncode, 0)
         self.assertEqual(self.update(0, {"nextAction": b.FIRST_ACTION}).returncode, 0)
+        for key in preserved:
+            self.assertEqual(b.load("test")[key], p[key])
         b.mutate("test", lambda p: b.change(p, dict(op="brief", revision=1,
                   brief="new", continuity=p["continuity"])))
-        updated = b.mutate("test", lambda p: b.change(p, dict(op="add", revision=2,
-                     title="A", frames=24, direction="D")))
-        for key in ("openQuestions", "unknown", "continuity"):
+        updated = b.load("test")
+        for key in preserved:
             self.assertEqual(updated[key], p[key])
+        self.assertEqual(updated["history"][0], p["history"][0])
         self.assertEqual(updated["nextAction"], b.FIRST_ACTION)
+        self.assertEqual(self.update(2, {"intent": "refined"}).returncode, 0)
+        for key in preserved:
+            self.assertEqual(b.load("test")[key], p[key])
+
+    def test_explicit_first_action(self):
+        self.assertEqual(self.update(0, {"nextAction": b.FIRST_ACTION}).returncode, 0)
+        updated = b.mutate("test", lambda p: b.change(p, dict(op="add", revision=1,
+                     title="A", frames=24, direction="D")))
+        self.assertEqual(updated["nextAction"], b.FIRST_ACTION)
+
+    def test_public_malformed_brief(self):
+        for key, value in (("brief", 3), ("intent", []), ("openQuestions", "bad")):
+            with self.subTest(key=key):
+                project = b.load("test")
+                project[key] = value
+                with self.assertRaisesRegex(ValueError, key):
+                    b.public("test", project)
+
+    def test_film_link_uses_probed_path(self):
+        original = self.root / "original.mp4"
+        alternate = self.root / "alternate.mp4"
+        source = self.root / "source.mp4"
+        original.touch()
+        alternate.touch()
+        source.symlink_to(original)
+
+        def probe(path):
+            self.assertEqual(path, original.resolve())
+            source.unlink()
+            source.symlink_to(alternate)
+            return {"seconds": 1}
+
+        argv = ["backlot.py", "link", "test", "film", "v1", str(source)]
+        with patch.object(sys, "argv", argv), patch.object(b, "probe", side_effect=probe):
+            b.main()
+        export = b.load("test")["exports"][0]
+        self.assertEqual(export["path"], str(original.resolve()))
+        self.assertEqual(export["seconds"], 1)
 
     def test_studio_brief_editor_preserves_untouched_controls(self):
         project = b.load("test")

@@ -362,9 +362,9 @@ def attach_take(pid, sid, path, uid):
     mutate(pid, commit_take)
 
 
-def link(p, args, meta=None):
+def link(p, args, meta=None, resolved_path=None):
     kind = args.kind
-    path = Path(args.path).expanduser().resolve(strict=True)
+    path = resolved_path if resolved_path is not None else Path(args.path).expanduser().resolve(strict=True)
     suffixes = {
         "image": (".jpg", ".jpeg", ".png", ".webp"),
         "video": (".mp4", ".mov", ".webm"),
@@ -571,8 +571,9 @@ def public(pid, p):
                 out[key] = walk(val)
         return out
 
+    brief = brief_record(p)
     record = walk(p)
-    record["revision"] = current_revision(p)
+    record["revision"] = brief["revision"]
     return record, files
 
 
@@ -765,13 +766,13 @@ def main():
             print(json.dumps({"revision": p["revision"]}))
     elif args.action == "link":
         meta = None
+        path = Path(args.path).expanduser().resolve(strict=True)
         if args.kind == "film":
-            path = Path(args.path).expanduser().resolve(strict=True)
             require(path.is_file() and path.suffix.lower() in (".mp4", ".mov", ".webm"),
                     "Unsupported video file.")
             current_revision(load(args.project))
             meta = probe(path)
-        mutate(args.project, lambda p: link(p, args, meta))
+        mutate(args.project, lambda p: link(p, args, meta, path))
     elif args.action == "attach":
         attach_take(args.project, args.shot, args.path, args.take)
     elif args.action == "check":
