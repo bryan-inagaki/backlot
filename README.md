@@ -52,3 +52,26 @@ The included local project links to the existing video-pipeline media. The purpl
 For a fresh checkout with the original directory structure, run `python3 backlot.py import-summit ~/development/video-pipeline` once. Existing projects are protected from reimport.
 
 Backlot does not submit jobs, upload media or render films. Editorial approval never authorizes generation. See [AGENTS.md](AGENTS.md) for production rules.
+
+## Save a structured creative brief
+
+The CLI edits local project records with no media processing. Read the current revision before each update. For a new project start with the following commands.
+
+```sh
+python3 backlot.py new night-race "Night race"
+python3 backlot.py brief show night-race
+python3 backlot.py brief update night-race --revision 0 <<'JSON'
+{"brief":"A night race","intent":"Build suspense – Spannung","audience":"Race fans"}
+JSON
+python3 backlot.py brief update night-race --revision 1 <<'JSON'
+{"desiredEmotionalResponse":"Anticipation","storyBeats":"Grid\nFlag","charactersAndSubjects":"Driver","locations":"Track","visualStyle":"Noir","cinematography":"Low angles","lighting":"Headlights","sound":"Engine","music":"Sparse","dialogue":"","durationGoal":"45 seconds","aspectRatio":"16:9","deliveryRequirements":"Festival master","constraints":"One location","exclusions":"No crowds","openQuestions":["Which corner?\nCheck the map."],"nextAction":"Review lighting"}
+JSON
+python3 backlot.py brief update night-race --revision 2 <<'JSON'
+{"intent":"","openQuestions":[]}
+JSON
+python3 backlot.py brief show night-race
+```
+
+The editable keys are `brief` (the original concept), `intent`, `audience`, `desiredEmotionalResponse`, `storyBeats`, `charactersAndSubjects`, `locations`, `visualStyle`, `cinematography`, `lighting`, `sound`, `music`, `dialogue`, `durationGoal`, `aspectRatio`, `deliveryRequirements`, `constraints`, `exclusions`, `openQuestions` and `nextAction`. All are text except `openQuestions`, an ordered array of strings. Use an empty string or empty array to clear a value. Omitted keys keep their stored values. Legacy non-text questions are retained and cannot be replaced through this command. The show command reports actual delivery settings separately from creative goals.
+
+Each update returns the new revision. If the revision is stale or the project is busy, reread it and reconcile your edits before submitting again. Each UTF-8 patch must fit within 65,536 bytes including whitespace. Submit smaller patches with successive current revisions when needed. Concurrent manual edits to project.json are unsupported.
