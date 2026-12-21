@@ -147,7 +147,7 @@ function installProject(project, newProject) {
       const previousShot = previous.p.shots[previous.index]?.id;
       const nextIndex = p.shots.findIndex(s => s.id === previousShot);
       if (nextIndex !== -1) index = nextIndex;
-      else { index = Math.min(index,p.shots.length-1); tid = chosen(current() || {takes:[]})?.id; mode = startingMode(current()); }
+      else { index = Math.max(0, Math.min(index,p.shots.length-1)); tid = chosen(current() || {takes:[]})?.id; mode = startingMode(current()); }
       render();
     }
   } catch (err) {
@@ -367,7 +367,7 @@ function render() {
     if (player) {
       const update = () => {
         if (!player.isConnected) return;
-        mediaReady = !player.error && player.readyState >= 1 && player.videoWidth > 0;
+        mediaReady = !player.error && player.readyState >= 2 && player.videoWidth > 0;
         if (player.error || (player.readyState >= 1 && !player.videoWidth)) player.replaceWith(document.createTextNode("Media unavailable"));
         updateMediaControls();
       };
