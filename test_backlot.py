@@ -423,10 +423,28 @@ const project = JSON.parse(fs.readFileSync(0, "utf8"));
 const nodes = new Map(), requests = [], reads = [];
 for (const take of project.shots[1].takes) take.path = "/fixture.mp4";
 let player, mediaReplacement;
+const sourceControls = new Map();
+function rebuildSourceControls(html) {
+  sourceControls.clear();
+  for (const match of html.matchAll(/<select[^>]*data-source-index="(\d+)"/g)) {
+    const control = {dataset:{sourceIndex:match[1]}, closest(q){return q.includes("select")?this:null;}, focus(options) {
+      if (!options?.preventScroll) throw Error("Source focus scrolled the grid");
+      document.activeElement = this;
+    }};
+    sourceControls.set(match[1],control);
+  }
+  document.activeElement = null;
+}
+const shotGrid = {scrollTop:0,children:[{replaceWith(next){
+  rebuildSourceControls(next.html);
+  shotGrid.scrollTop = 0;
+}}]};
 const useButton = {};
 const main = {
   set innerHTML(html) {
     this.html = html;
+    rebuildSourceControls(html);
+    shotGrid.scrollTop = 0;
     if (player) player.isConnected = false;
     player = null;
     mediaReplacement = null;
@@ -453,7 +471,14 @@ const dialog = {
 };
 nodes.set("dialog", dialog);
 const document = {
-  querySelector(key) { if (!nodes.has(key)) nodes.set(key, {}); return nodes.get(key); },
+  querySelector(key) {
+    if(key==="#shot-list") return shotGrid;
+    const source=key.match(/^select\[data-source-index="(\d+)"\]$/);
+    if(source) return sourceControls.get(source[1]);
+    if (!nodes.has(key)) nodes.set(key, {});
+    return nodes.get(key);
+  },
+  createElement() {return {querySelector(){return {children:[{html:this.innerHTML}]};}};},
   querySelectorAll(selector) {
     if (selector === "[data-media-required]") return main.html?.includes('data-a="use"') ? [useButton] : [];
     return [];
@@ -486,8 +511,9 @@ const context = vm.createContext({document, window:{}, project, AbortController,
     if (url !== "/save") reads.push(url);
     if (url !== "/save" && failure === "load") throw Error("Load failed");
     if (url !== "/save") return {ok:true, json:async () =>
-      url === "/projects" ? [{id:"test",title:"Test"},{id:"other",title:"Other"}] :
-        failure === "wrong-load" || url === "/project/other" ? {...structuredClone(project), project:"other"} : structuredClone(project)};
+      url === "/projects" ? [{id:"test",title:"Test"},{id:"other",title:"Other"},{id:"focus",title:"Focus"}] :
+        failure === "wrong-load" ? {...structuredClone(project), project:"other"} :
+        {...structuredClone(project),project:url.slice("/project/".length)}};
     const data = JSON.parse(options.body);
     requests.push(data);
     if (failure === "pending") await new Promise(resolve => { releaseSave = resolve; });
@@ -548,6 +574,31 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
       await click({a:"collapse"});
       if (expanded || currentPlayer() || p.revision !== openingRevision || requests.length)
         throw Error("Collapse or view switch wrote project");
+      const changeSource = (i,value) => {
+        const selector='select[data-source-index="'+i+'"]';
+        const control=$(selector);
+        control.focus({preventScroll:true});
+        control.value=value;
+        $("#shot-list").scrollTop=123;
+        const before=index, wasExpanded=expanded, beforePlayer=currentPlayer();
+        document.onchange({target:control});
+        const replacement=$(selector);
+        if (replacement===control || document.activeElement!==replacement || $("#shot-list").scrollTop!==123)
+          throw Error("Source change lost focus or grid position");
+        if (expanded!==wasExpanded || index!==before) throw Error("Source change navigated shots");
+        if (expanded && i!==index && currentPlayer()!==beforePlayer) throw Error("Unrelated source replaced player");
+        let intercepted=false;
+        document.onkeydown({key:"ArrowRight",target:document.activeElement,
+          preventDefault(){intercepted=true;}});
+        if (intercepted || index!==before) throw Error("Arrow left focused source control");
+      };
+      await load("focus");
+      changeSource(1,"Storyboard");
+      await click({a:"jump1"});
+      changeSource(1,"Take");
+      changeSource(0,"Storyboard");
+      await click({a:"collapse"});
+      await load("test");
       setStorageFailure("write");
       await click({a:"jump1"});
       await click({a:"Previs"});

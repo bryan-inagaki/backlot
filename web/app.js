@@ -1163,6 +1163,12 @@ document.onchange = (e) => {
   if (loading && e.target.id !== "projects") return;
   if (e.target.dataset?.sourceIndex !== undefined) {
     const i = Number(e.target.dataset.sourceIndex);
+    const gridScroll = $("#shot-list")?.scrollTop || 0;
+    const restoreSourceFocus = () => {
+      $(`select[data-source-index="${i}"]`)?.focus?.({preventScroll:true});
+      const grid = $("#shot-list");
+      if (grid) grid.scrollTop = gridScroll;
+    };
     setPreference(p.shots[i],v);
     if (expanded && index === i) { mode = v; if (v==="Take" && tid===undefined) tid = selectedTake(current())?.id; moreOpen = false; }
     if (expanded && index !== i) {
@@ -1174,10 +1180,13 @@ document.onchange = (e) => {
         oldGrid.children[0].replaceWith(nextGrid.children[0]);
         bindTileMedia();
         if (preferenceStorageFailed) notify("Source preferences are available for this session only.");
+        restoreSourceFocus();
         return;
       }
     }
-    render(); return;
+    render();
+    restoreSourceFocus();
+    return;
   }
   switch (e.target.id) {
     case "projects":
