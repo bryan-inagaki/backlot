@@ -12,6 +12,12 @@ let p,
   tab = 0,
   mode = "Take",
   tid,
+  expanded = false,
+  preset = "Mix",
+  sourcePreferences = new Map(),
+  preferenceSessions = new Map(),
+  preferenceStorageFailed = false,
+  unavailableShot,
   film,
   mix,
   timer,
@@ -21,12 +27,28 @@ let p,
   loadSequence = 0,
   saving = false,
   questionIndex = 0,
-  feedbackDraft,
+  drafts = new Map(),
+  mediaReady = false,
+  historyOpen = false,
+  undoEdit,
+  moreOpen = false,
   reviewSession,
   reviewReloadRequired = false;
 const find = (a, id) => a.find((x) => x.id === id),
   current = () => p.shots[index],
-  chosen = (s) => find(s.takes, s.selected) || s.takes.at(-1);
+  selectedTake = s => s.selected != null && context(p, s.id, s.selected) &&
+    find(s.takes, s.selected)?.status === "approved" ? find(s.takes, s.selected) : null,
+  chosen = s => selectedTake(s) || s.takes.at(-1);
+const pickerOps = ["use", "remove", "reject", "restore", "undo"];
+function clearUndo() { undoEdit = null; }
+function pickerExpected(op, s, t) {
+  const old = s.selected ?? null;
+  if (op === "undo") return undoEdit?.before;
+  return {
+    selected: op === "use" ? t.id : op === "remove" || (op === "reject" && old === t.id) ? null : old,
+    status: {use: "approved", reject: "rejected", restore: "unreviewed"}[op] ?? t.status
+  };
+}
 const options = (a, id, label = (x) => x.label) =>
   a
     .map(
@@ -35,9 +57,9 @@ const options = (a, id, label = (x) => x.label) =>
     )
     .join("");
 const mutationActions = new Set(["new", "edit", "add", "select", "mix", "export",
-  "unreviewed", "approved", "changes", "rejected", "add-feedback"]);
+  "unreviewed", "approved", "changes", "rejected", "add-feedback", ...pickerOps]);
 const btn = (a, t, c = "") =>
-  `<button data-a="${a}" class="${c}"${reviewReloadRequired && mutationActions.has(a) ? " disabled" : ""}>${t}</button>`;
+  `<button type="button" data-a="${a}" class="${c}"${reviewReloadRequired && mutationActions.has(a) ? " disabled" : ""}>${t}</button>`;
 const clock = (f) =>
   [
     Math.floor(f / p.delivery.fps / 60),
@@ -49,7 +71,7 @@ const clock = (f) =>
 const duration = (f) => +(f / p.delivery.fps).toFixed(2) + "s";
 const video = (src, poster) =>
   src
-    ? `<video controls playsinline preload="metadata" ${poster ? 'poster="' + poster + '"' : ""} src="${src}"></video>`
+    ? `<video controls playsinline preload="auto" ${poster ? 'poster="' + esc(poster) + '"' : ""} src="${esc(src)}"></video>`
     : "Media unavailable";
 function notify(msg) {
   clearTimeout(timer);
@@ -84,7 +106,7 @@ async function api(url, data) {
     clearTimeout(timeout);
   }
 }
-function validateProject(project) {
+function validateProject(project, expectedId) {
   const object = value => value && typeof value === "object" && !Array.isArray(value);
   const records = value => Array.isArray(value) && value.every(object);
   const textList = value => Array.isArray(value) && value.every(x => typeof x === "string");
@@ -101,6 +123,7 @@ function validateProject(project) {
       !project.shots.every(s => records(s.takes) && records(s.notes))) {
     throw Error("Invalid project response. Reload before editing.");
   }
+  if (project.project !== expectedId) throw Error("Unexpected project identity. Reload before retrying.");
   validateReview(project);
   if (project.feedback !== undefined && (!records(project.feedback) ||
       new Set(project.feedback.map(x => x.id)).size !== project.feedback.length ||
@@ -113,8 +136,8 @@ function validateProject(project) {
   }
 }
 function installProject(project, newProject) {
-  validateProject(project);
-  const previous = { p, pid, index, tab, mode, tid, film, mix, questionIndex, reviewReloadRequired };
+  validateProject(project, newProject ?? pid);
+  const previous = { p, pid, index, tab, mode, tid, film, mix, questionIndex, reviewReloadRequired, expanded, preset, unavailableShot, sourcePreferences, preferenceStorageFailed };
   try {
     p = project;
     questionIndex = 0;
@@ -124,15 +147,22 @@ function installProject(project, newProject) {
       if (newProject !== previous.pid) tab = p.shots.length ? 0 : 2;
       film = p.selectedExport || p.exports[0]?.id;
       mix = p.audio.selectedMix || "";
-      jump(pid === "summit-point" && p.shots.length >= 15 ? 14 : 0);
+      tid = undefined;
+      index = 0; expanded = false; preset = "Mix"; unavailableShot = undefined;
+      readPreferences(); render();
     } else {
-      const previousShot = previous.p.shots[previous.index]?.id;
-      const nextIndex = p.shots.findIndex(s => s.id === previousShot);
-      if (nextIndex !== -1) index = nextIndex;
+      const previousShot = unavailableShot ?? previous.p.shots[previous.index]?.id;
+      const nextIndex = context(p,previousShot,null) ? p.shots.findIndex(s => s.id === previousShot) : -1;
+      if (nextIndex !== -1) {
+        index = nextIndex; unavailableShot = undefined;
+        if (mode !== "Take" && previous.tid === undefined && !previous.p.shots[previous.index]?.takes.length && current().takes.length)
+          tid = chosen(current())?.id;
+      }
+      else { unavailableShot = previousShot; index = -1; }
       render();
     }
   } catch (err) {
-    ({ p, pid, index, tab, mode, tid, film, mix, questionIndex, reviewReloadRequired } = previous);
+    ({ p, pid, index, tab, mode, tid, film, mix, questionIndex, reviewReloadRequired, expanded, preset, unavailableShot, sourcePreferences, preferenceStorageFailed } = previous);
     if (p) render();
     throw err;
   }
@@ -146,9 +176,19 @@ async function save(op, fields = {}, draft) {
   if (saving || loading || reviewReloadRequired) return;
   const project = draft?.project ?? pid;
   const revision = draft?.revision ?? p.revision;
+  const picker = pickerOps.includes(op);
+  const review = op === "review" || op === "select";
+  const shot = current();
+  const take = (picker || review) && find(shot.takes, fields.id);
+  const before = picker && take && {selected: shot.selected ?? null, status: take.status};
+  const expected = picker && take && pickerExpected(op, shot, take);
+  if ((picker || review) && ((picker && !expected) || !validTake(shot, fields.id) ||
+      (shot.selected != null && !selectedTake(shot)))) return notify("Invalid take choice or target. Repair or reload the project.");
+  clearUndo();
+  moreOpen = false;
   freezeEditor(true);
   try {
-    if (draft && (draft !== feedbackDraft || project !== pid ||
+    if (draft && (draft !== activeDraft() || project !== pid ||
         revision !== p.revision || !context(p, draft.shot, draft.id)))
       throw Error("Feedback target or project changed.");
     const updated = await api("/save", {
@@ -160,7 +200,12 @@ async function save(op, fields = {}, draft) {
     });
     if (project !== pid) throw Error("Project changed during save.");
     if (updated.revision !== revision + 1) throw Error("Unexpected save revision.");
-    validateProject(updated);
+    validateProject(updated, project);
+    if (draft) {
+      const result = context(updated, draft.shot, draft.id);
+      if (!result || !sameDecisions(result, draft))
+        throw Error("Unexpected feedback decision result.");
+    }
     if (draft && op === "note") {
       const count = draft.notes.filter(n => (n.take ?? null) === fields.id && n.text === fields.note).length;
       if (matchingNotes(updated, fields.shot, fields.id, fields.note) !== count + 1)
@@ -181,35 +226,56 @@ async function save(op, fields = {}, draft) {
       if (item?.state !== {defer: "deferred", resolve: "resolved", reopen: "open"}[fields.action])
         throw Error("Unexpected feedback result.");
     }
-    installProject(updated);
+    if (review) {
+      const result = context(updated, shot.id, fields.id);
+      const status = op === "review" ? fields.status : take.status;
+      const selected = op === "select" ? take.id :
+        status !== "approved" && shot.selected === take.id ? null : shot.selected ?? null;
+      if (!result || find(result.takes, fields.id)?.status !== status ||
+          (result.selected ?? null) !== selected)
+        throw Error("Unexpected review result. Reload before retrying.");
+    }
+    if (picker) {
+      const result = context(updated, shot.id, fields.id);
+      if (!result || (result.selected ?? null) !== expected.selected ||
+          find(result.takes, fields.id)?.status !== expected.status ||
+          (expected.selected !== null && (!context(updated, shot.id, expected.selected) ||
+            find(result.takes, expected.selected)?.status !== "approved")))
+        throw Error("Unexpected take decision. Reload before retrying.");
+    }
+    const key = draft && draftKey(draft.shot, draft.id);
+    if (draft) drafts.delete(key);
+    try { installProject(updated); }
+    catch (err) {
+      if (draft) drafts.set(key, draft);
+      throw err;
+    }
+    if (picker && op !== "undo") {
+      undoEdit = {id: fields.id, shot: shot.id, revision: updated.revision, before};
+      render();
+    }
     notify("Saved to " + p.title);
     return true;
   } catch (err) {
-    if (["note", "correction", "feedbackTransition", "review"].includes(op)) {
+    if (["note", "correction", "feedbackTransition", "review", "select", ...pickerOps].includes(op)) {
       reviewReloadRequired = true;
       render();
-      if (feedbackDraft) {
-        $("#feedback-error").textContent = err.message + " Copy your text before reloading.";
-        $("#feedback-reload").hidden = false;
-      }
+      if (draft) { draft.error = err.message; render(); }
     }
     throw err;
   } finally {
     freezeEditor(false);
-    if (feedbackDraft && reviewReloadRequired) {
-      $("#feedback-submit").disabled = true;
-      $("#feedback-correction").disabled = true;
-      $("#feedback-scope").disabled = true;
-    }
+    if (tab === 0) updateMediaControls();
   }
 }
 async function load(id) {
-  if (saving || (feedbackDraft && !confirm("Discard feedback draft if reload succeeds?")) || (editor && Object.keys(editorPatch()).length
+  if (saving || (id !== pid && drafts.size && !confirm("Discard feedback drafts if project switch succeeds?")) || (editor && Object.keys(editorPatch()).length
       && !confirm("Discard unsaved brief edits if the project reload succeeds?"))) {
     $("#projects").value = pid;
     return;
   }
   if (reviewReloadRequired && !id) id = pid;
+  clearUndo(); moreOpen = false;
   const sequence = ++loadSequence;
   loading = true;
   $("main").inert = $("nav").inert = true;
@@ -223,9 +289,9 @@ async function load(id) {
       // Resolve the affected project's uncertain decision before leaving it.
       // A failed recovery read must not prevent access to a healthy project.
       try {
-        validateProject(await api("/project/" + encodeURIComponent(pid)));
+        validateProject(await api("/project/" + encodeURIComponent(pid)), pid);
       } catch (err) {
-        if (feedbackDraft) throw err;
+        if (drafts.size) throw err;
         if (sequence === loadSequence) notify("Could not reload the prior project. " + err.message);
       }
       if (sequence !== loadSequence) return;
@@ -234,7 +300,16 @@ async function load(id) {
     if (sequence !== loadSequence) return;
     const projectOptions = options(list, next, (x) => x.title);
     if (next) {
-      installProject(project, next);
+      if (next === pid && p) {
+        installProject(project);
+        reviewReloadRequired = false;
+        for (const draft of drafts.values()) draft.reread = project.revision;
+        render();
+      } else {
+        installProject(project, next);
+        drafts.clear();
+        render();
+      }
     } else {
       pid = next;
       p = null;
@@ -242,8 +317,7 @@ async function load(id) {
       $("main").innerHTML =
         "<h1>Plan your first film</h1>" + btn("new", "New project", "gold");
     }
-    if (reviewSession || feedbackDraft) $("dialog").close();
-    feedbackDraft = null;
+    if (reviewSession) $("dialog").close();
     reviewSession = null;
     $("#projects").innerHTML = projectOptions;
     if (editor) {
@@ -268,11 +342,67 @@ async function load(id) {
     }
   }
 }
-function jump(n) {
-  index = n;
-  tid = chosen(current() || { takes: [] })?.id;
-  mode = "Take";
-  render();
+const sourceModes = ["Storyboard", "Previs", "Take"];
+const sourceLabels = {Storyboard:"Storyboard", Previs:"Pre-vis", Take:"Film pick"};
+const preferenceKey = () => "backlot.shot-sources." + pid;
+function readPreferences() {
+  const session = preferenceSessions.get(pid);
+  if (session) {
+    sourcePreferences = session.preferences;
+    preferenceStorageFailed = session.failed;
+    return;
+  }
+  sourcePreferences = new Map();
+  preferenceStorageFailed = false;
+  try {
+    const raw = localStorage.getItem(preferenceKey());
+    let entries;
+    try { entries = JSON.parse(raw || "[]"); } catch (_) { return; }
+    if (Array.isArray(entries)) for (const entry of entries) {
+      if (Array.isArray(entry) && entry.length === 2 && context(p,entry[0],null) &&
+          sourceModes.includes(entry[1])) sourcePreferences.set(...entry);
+    }
+  } catch (_) { preferenceStorageFailed = true; }
+  finally { preferenceSessions.set(pid, {preferences:sourcePreferences, failed:preferenceStorageFailed}); }
+}
+function setPreference(s, source) {
+  if (preset !== "Mix" || !context(p,s?.id,null) || !sourceModes.includes(source)) return;
+  sourcePreferences.set(s.id,source);
+  try {
+    localStorage.setItem(preferenceKey(),JSON.stringify([...sourcePreferences].filter(([id]) => context(p,id,null))));
+    preferenceStorageFailed = false;
+  } catch (_) { preferenceStorageFailed = true; }
+  preferenceSessions.set(pid, {preferences:sourcePreferences, failed:preferenceStorageFailed});
+}
+function tileSource(s) {
+  if (preset !== "Mix") return preset === "Boards" ? "Storyboard" : preset;
+  return (context(p,s.id,null) && sourcePreferences.get(s.id)) || (selectedTake(s) ? "Take" : s.previs ? "Previs" : s.storyboard ? "Storyboard" : "Take");
+}
+function followSource(s) {
+  mode = tileSource(s);
+  tid = selectedTake(s)?.id;
+  if (preset === "Mix" && !sourcePreferences.has(s.id) && !s.previs && !s.storyboard && s.selected == null && !tid)
+    tid = s.takes.at(-1)?.id;
+}
+function revealTile(focus = false) {
+  const tile = $(`.shot-tile[data-a="jump${index}"]`);
+  tile?.scrollIntoView?.({block:"nearest",inline:"nearest"});
+  if (focus) tile?.focus?.({preventScroll:true});
+}
+function collapse() {
+  expanded = false; moreOpen = false; historyOpen = false;
+  render(); revealTile(true);
+}
+function jump(n, toggle = false) {
+  if (!p.shots[n]) return;
+  if (expanded && n === index && toggle) return collapse();
+  if (expanded && n === index) return;
+  if (n !== index) clearUndo();
+  moreOpen = false;
+  index = n; expanded = true; unavailableShot = undefined;
+  followSource(current());
+  historyOpen = false;
+  render(); revealTile();
 }
 function render() {
   const navigation = ["Shots", "Film & sound", "Brief", "Feedback"]
@@ -281,79 +411,146 @@ function render() {
   const total =
     p.shots.reduce((a, s) => a + s.frames, 0) +
     Object.values(p.bumpers || {}).reduce((a, b) => a + b, 0);
-  const count = p.shots.filter((s) => s.selected).length;
+  const count = p.shots.filter(s => selectedTake(s)).length;
   const content =
     (reviewReloadRequired ? '<p role="alert" class="review-reload">Save result uncertain. Reload the project before making changes. ' +
       btn("reload", "Reload project") + "</p>" : "") +
-    (tab === 2 ? "" : `<div class="row spread intro"><h1>${esc(p.title)}</h1><div class="stats">${count} / ${p.shots.length} selected　 ·　 ${p.delivery.fps} fps　 ·　 ${clock(total)} ${total === p.delivery.targetFrames ? "" : " / " + clock(p.delivery.targetFrames)}</div></div>`) +
-    [shots, screening, brief, feedback][tab]();
+    (tab === 2 || tab === 0 ? "" : `<div class="row spread intro"><h1>${esc(p.title)}</h1><div class="stats">${count} / ${p.shots.length} selected　 ·　 ${p.delivery.fps} fps　 ·　 ${clock(total)} ${total === p.delivery.targetFrames ? "" : " / " + clock(p.delivery.targetFrames)}</div></div>`) +
+    [shots, screening, brief, feedback][tab]() + orphanDrafts();
   document.querySelectorAll("video,audio").forEach((el) => el.pause());
   document.title = p.title + " · Backlot";
   $("nav").innerHTML = navigation;
+  const gridScroll = $("#shot-list")?.scrollTop || 0;
   $("main").innerHTML = content;
+  if ($("#shot-list")) $("#shot-list").scrollTop = gridScroll;
+  if (tab === 0) {
+    const text = $("#feedback-text");
+    if (text && activeDraft()) text.value = activeDraft().text;
+    mediaReady = false;
+    const player = $("#shot-video")?.querySelector?.("video");
+    if (player) {
+      const update = () => {
+        if (!player.isConnected) return;
+        mediaReady = !player.error && player.readyState >= 2 && player.videoWidth > 0;
+        if (player.error || (player.readyState >= 1 && !player.videoWidth)) player.replaceWith(document.createTextNode("Media unavailable"));
+        updateMediaControls();
+      };
+      player.addEventListener("loadedmetadata", update);
+      player.addEventListener("canplay", update);
+      player.addEventListener("loadeddata", update);
+      player.addEventListener("error", update);
+      update();
+    }
+    bindTileMedia();
+    const board = $("#shot-video")?.querySelector?.("img");
+    if (board) board.addEventListener("error", () => board.replaceWith(document.createTextNode("Storyboard unavailable")));
+    updateMediaControls();
+
+  }
+  if (tab === 0) {
+    const rail = $("#takes"), card = $('.take-card[aria-pressed="true"]');
+    if (rail?.getBoundingClientRect && card?.getBoundingClientRect) {
+      const visible = rail.getBoundingClientRect(), target = card.getBoundingClientRect();
+      if (target.right > visible.right) rail.scrollLeft += target.right - visible.right;
+      else if (target.left < visible.left) rail.scrollLeft -= visible.left - target.left;
+    }
+  }
   $("header button[data-a=new]").disabled = reviewReloadRequired;
   if (tab === 1) sync();
 }
+function bindTileMedia() {
+  for (const img of document.querySelectorAll(".take-card img,.shot-tile img")) {
+    img.addEventListener("error", () => {
+      const fallback = document.createElement("span");
+      fallback.className = "no-poster";
+      fallback.textContent = img.closest(".shot-cell")?.querySelector(".source-Storyboard") ? "Storyboard unavailable" : "No poster";
+      img.replaceWith(fallback);
+    }, {once:true});
+  }
+  for (const clip of document.querySelectorAll(".shot-tile video")) {
+    const placeholder = clip.nextElementSibling;
+    const showFrame = () => {
+      if (clip.readyState >= 2 && clip.videoWidth > 0 && !clip.error) {
+        clip.classList.add("frame-ready");
+        placeholder.hidden = true;
+      }
+    };
+    clip.addEventListener("loadedmetadata", () => {
+      if (clip.readyState < 2 && Number.isFinite(clip.duration) && clip.duration > 0)
+        clip.currentTime = Math.min(0.1, clip.duration / 2);
+    }, {once:true});
+    clip.addEventListener("loadeddata", showFrame, {once:true});
+    clip.addEventListener("seeked", showFrame, {once:true});
+    clip.addEventListener("error", () => {
+      clip.remove();
+      placeholder.hidden = false;
+      placeholder.textContent = "Pre-vis unavailable";
+    }, {once:true});
+    showFrame();
+  }
+}
+function startingMode(s) {
+  return s?.takes.length ? "Take" : s?.previs ? "Previs" : s?.storyboard ? "Storyboard" : "Take";
+}
 function shots() {
   const s = current();
-  if (!s)
-    return (
-      '<section class="empty"><h2>Build your shot list</h2><p>Give each shot a length and describe the action and camera movement.</p>' +
-      btn("add", "＋ First shot", "gold") +
-      "</section>"
-    );
-  const t = find(s.takes, tid),
-    start = p.shots
-      .slice(0, index)
-      .reduce((a, b) => a + b.frames, p.bumpers?.head || 0);
-  const display =
-    mode === "Storyboard"
-      ? `<img src="${s.storyboard}" alt="Storyboard">`
-      : mode === "Previs"
-        ? video(s.previs)
-        : t
-          ? video(t.path, t.poster)
-          : "<div>Attach a take from Terminal<code>python3 backlot.py attach " +
-            pid +
-            " " +
-            esc(s.id) +
-            " v1 /path/to/take.mp4</code></div>";
-  return `<div class="grid"><div><div class="viewer">${display}</div>
- <div class="row spread bar"><div class="row">${[
-   "Take",
-   s.previs && "Previs",
-   s.storyboard && "Storyboard",
- ]
-   .filter(Boolean)
-   .map((x) => btn(x, x, x === mode ? "active" : ""))
-   .join(
-     "",
-   )}</div><small>${clock(start)} – ${clock(start + s.frames)}</small></div>${feedbackIdentity(s, mode, tid)}</div>
- <aside><div class="row spread"><b>SHOT ${esc(s.id)}　/　${duration(s.frames)}</b>${btn("edit", "Edit plan", "plain")}</div><h2>${esc(s.title)}</h2>
- ${
-   t && mode === "Take"
-     ? `<div class="row"><div class="take-picker"><select id="takes" aria-label="Take">${options(s.takes.map(x => ({...x, id: JSON.stringify(x.id) ?? "", label: (s.selected != null && s.selected === x.id ? "✓ " : "") + identityLabel(x.id) + " · " + x.status})), JSON.stringify(tid) ?? "")}</select></div>${s.selected != null && s.selected === tid ? '<span class="good">✓ Selected</span>' : t.status === "approved" ? btn("select", "Select", "gold") : ""}</div>
- <p>${t.width} × ${t.height}　 ·　 ${+t.seconds.toFixed(2)}s ${Math.round(t.seconds * p.delivery.fps) !== s.frames ? " · Timing differs" : ""}</p>
- <div class="row actions">${[
-   ["approved", "Approve"],
-   ["changes", "Needs work"],
-   ["rejected", "Reject"],
- ]
-   .map(([v, l]) => btn(v, l, t.status === v ? "active" : ""))
-   .join("")}</div>`
-     : ""
- }
- <hr><strong>Feedback</strong>
- <div class="row shot-feedback-actions">${btn("add-feedback", "Add feedback", "gold")}</div>
- ${feedbackGroups(s.id)}
- <details ${t ? "" : "open"}><summary>Shot direction</summary><p>${esc(s.direction || "No direction yet.")}</p></details></aside></div>
- <div class="row spread strip"><strong>Shot list　<small>${p.shots.length}</small></strong><div class="row">${btn("prev", "←")}${btn("next", "→")}${btn("add", "＋ Shot")}</div></div>
- <div class="tiles">${p.shots
-   .map((x, i) => {
-     const src = chosen(x)?.poster || x.storyboard;
-     return `<button data-a="jump${i}" class="tile ${index === i ? "on" : ""}"><div>${src ? '<img src="' + src + '" alt="">' : ""}<em>${esc(x.id)}</em>${x.selected ? "<span>✓</span>" : ""}</div>${esc(x.title)}</button>`;
-   })
-   .join("")}</div>`;
+  const tiles = p.shots.map((shot,i) => {
+    const source = tileSource(shot), choice = selectedTake(shot);
+    const poster = source === "Take" ? choice?.poster : source === "Storyboard" ? shot.storyboard : null;
+    const asset = source === "Take" ? choice?.path : source === "Storyboard" ? shot.storyboard : shot.previs;
+    const label = source === "Take" && choice ? "Take · "+identityLabel(choice.id) : sourceLabels[source];
+    const gap = source === "Take" ? (choice ? "Media unavailable" : "No take in film") : sourceLabels[source]+" unavailable";
+    const picture = source === "Previs" && asset ? `<video muted playsinline preload="auto" aria-label="Pre-vis" src="${esc(asset)}#t=0.1"></video><span class="preview-fallback">Pre-vis · No preview</span>` : asset && poster ? `<img alt="" src="${esc(poster)}">` : asset ? `<span>${sourceLabels[source]} · No poster</span>` : `<span>${gap}</span>`;
+    return `<div class="shot-cell"><button class="shot-tile" data-a="jump${i}" aria-pressed="${expanded && index===i}" ${expanded && index===i ? 'aria-current="true"' : ""}><div class="tile-picture">${picture}</div><div class="tile-title"><strong>${esc(identityLabel(shot.id))}</strong> ${esc(shot.title)}</div>${shot.takes.length>1 ? `<small>${shot.takes.length} takes</small>` : ""}</button>
+      ${preset==="Mix" && context(p,shot.id,null) ? `<select class="source-${source}" data-source-index="${i}" aria-label="Source for ${esc(identityLabel(shot.id))}">${sourceModes.map(m=>`<option value="${m}" ${source===m?"selected":""}>${esc(m===source ? label : sourceLabels[m])}</option>`).join("")}</select>` : `<span class="tile-source source-${source}">${esc(label)}</span>`}</div>`;
+  }).join("");
+  const toolbar = `<div class="row spread shots-toolbar"><h2>Shot list</h2><div class="row presets">${[["Mix","My mix"],["Boards","Boards"],["Previs","Pre-vis"],["Take","Film picks"]].map(([id,label])=>`<button data-a="preset-${id}" aria-pressed="${preset===id}">${label}</button>`).join("")}</div>${btn("add","＋ Add shot")}</div>`;
+  const grid = `<div id="shot-list"><div class="shot-grid">${tiles}</div></div>`;
+  const warning = preferenceStorageFailed ? '<small>Source preferences are available for this session only.</small>' : "";
+  const wrap = detail => `<section class="unified-shots">${toolbar}${warning}${detail}${grid}</section>`;
+  if (!expanded) return wrap(undoEdit && s && undoEdit.shot===s.id && (selectedTake(s) || s.selected == null) ? `<div class="row undo-edit">Saved · ${esc(identityLabel(undoEdit.id))} ${btn("undo","Undo")}</div>` : "");
+  if (!s || !context(p,s.id,null)) return wrap(`<p>Shot context unavailable · ${esc(identityLabel(unavailableShot ?? s?.id))} ${btn("collapse","Collapse")}</p>`);
+  const t = validTake(s, tid) ? find(s.takes, tid) : null, selected = selectedTake(s);
+  const invalid = s.selected != null && !selected;
+  const available = mode === "Take" && t && validTake(s, tid);
+  const canDecide = available && !invalid && !reviewReloadRequired;
+  const active = selected === t && !!selected;
+  const start = p.shots.slice(0, index).reduce((a,b) => a+b.frames, p.bumpers?.head || 0);
+  const display = mode === "Storyboard" ? (s.storyboard ? `<img src="${esc(s.storyboard)}" alt="Storyboard">` : "Storyboard unavailable") :
+    mode === "Previs" ? (s.previs ? video(s.previs) : "Pre-vis unavailable") : t ? video(t.path, t.poster) : s.takes.length || tid != null ? "Take context unavailable" : "No take attached";
+  const more = canDecide && moreOpen ? `<div class="take-menu"><strong>${esc(identityLabel(t.id))}</strong>
+    ${active ? btn("remove", "Remove from film") : ""}
+    ${t.status === "rejected" ? btn("restore", "Restore") : btn("reject", active ? "Reject and remove from film" : "Reject")}
+    ${t.status !== "approved" ? btn("approved", "Approve") : ""}
+    ${btn("changes", active ? "Needs work and remove from film" : "Needs work")}
+    ${btn("more", "Close")}</div>` : "";
+  const poster = x => x?.poster ? `<img alt="" src="${esc(x.poster)}">` : '<span class="no-poster">No poster</span>';
+  const cards = s.takes.map(x => `<button class="take-card" data-a="preview" data-take="${esc(JSON.stringify(x.id))}" aria-pressed="${validTake(s,x.id) && tid === x.id}" ${validTake(s,x.id) ? "" : "disabled"}>${poster(x)}
+    <div class="card-label">${esc(identityLabel(x.id))}${selected === x ? '<span class="film-badge">✓ In film</span>' : ""}</div></button>`).join("");
+  return wrap(`<div class="shot-desk"><div class="viewer" id="shot-video">${display}</div>
+    <article class="shot-detail">
+    <div class="row spread shot-heading"><h2><small>${esc(identityLabel(s.id))}</small> ${esc(s.title)}</h2><div class="row source-switch">${[["Storyboard","Storyboard",s.storyboard],["Previs","Pre-vis",s.previs],["Take","Takes",s.takes.length]].map(([id,label,exists]) => `<button data-a="${id}" aria-pressed="${mode===id}">${label}${exists ? "" : " · missing"}</button>`).join("")}</div><div class="row shot-nav">
+    ${btn("collapse","Collapse")}<button data-a="prev" aria-label="Previous shot" ${index === 0 ? "disabled" : ""}>‹</button><button data-a="next" aria-label="Next shot" ${index === p.shots.length-1 ? "disabled" : ""}>›</button></div></div>
+
+    <div class="review-controls">
+    ${mode === "Take" && !t && s.takes.length ? btn("inspect-takes","Inspect takes") : ""}
+    ${invalid ? '<p role="alert">'+filmIdentity(s)+'</p>' : ""}
+    ${s.takes.some(x => !validTake(s,x.id)) ? '<p role="alert">Some take IDs are missing or ambiguous.</p>' : ""}
+    <div class="row take-now">${mode === "Take" && t ? `<strong>${esc(identityLabel(t.id))}</strong><span class="${active ? "film-badge" : "preview-badge"}">${active?"✓ In film":"Preview"}</span>
+    <small>${t.status === "changes" ? "Needs work" : esc(t.status)} · ${+Number(t.seconds).toFixed(2)}s ${Math.round(t.seconds*p.delivery.fps)!==s.frames?"· Timing differs":""}</small>` : mode === "Take" && (tid != null || s.takes.length) ? `<strong>${esc(identityLabel(tid))}</strong><span class="preview-badge">Context unavailable</span>` : ""}
+    <div class="row decision-actions">${canDecide && !active ? '<button data-a="use" class="gold" data-media-required disabled>'+ (t.status==="rejected"?"Restore & use in film":"Use in film")+'</button>' : ""}
+    ${canDecide ? btn("more","More") : ""}</div></div>${more}
+    <div class="row spread shot-context"><span>${selected ? mode === "Take" && active ? "" : `<button class="film-shortcut" data-a="chosen">✓ In film · ${esc(identityLabel(selected.id))}</button>` : invalid ? "" : "No take in film"}</span><small>${clock(start)} – ${clock(start+s.frames)}</small></div>
+    ${undoEdit && !invalid && undoEdit.shot===s.id ? `<div class="row undo-edit"><span>Saved · ${esc(identityLabel(undoEdit.id))}</span>${btn("undo","Undo")}</div>` : ""}
+    ${mode==="Take" && s.takes.length>1 ? '<div id="takes">'+cards+'</div>' : ""}
+    </div>
+    <div class="review-notes">${available ? inlineFeedback(s,t) : ""}</div>
+    ${historyOpen ? '<div class="shot-history"><h3>Shot history</h3>'+feedbackGroups(s.id,true,null)+'</div>' : ""}
+    <details><summary>Shot direction</summary><p>${esc(s.direction || "No direction yet.")}</p></details>${btn("edit","Edit plan","plain")}
+    </article></div>`);
+}
+function validTake(s, take) {
+  return !!s && typeof take === "string" && !!context(p, s.id, take);
 }
 function context(project, shot, take) {
   const shots = project.shots.filter(s => s.id === shot);
@@ -363,14 +560,15 @@ function context(project, shot, take) {
       s.takes.filter(t => t.id === take).length !== 1)) return null;
   return s;
 }
-function feedbackGroups(shot) {
-  const work = (p.feedback || []).filter(x => shot === undefined || x.shot === shot);
+function feedbackGroups(shot, compact = false, take = undefined) {
+  const work = (p.feedback || []).filter(x => (shot === undefined || x.shot === shot) && (take === undefined || x.take === take));
   const notes = p.shots.filter(s => shot === undefined || s.id === shot)
-    .flatMap(s => s.notes.map(n => ({...n, shot: s.id})));
+    .flatMap(s => s.notes.filter(n => take === undefined || (n.take ?? null) === take).map(n => ({...n, shot: s.id})));
   const groups = [["Open", work.filter(x => x.state === "open")],
     ["Deferred", work.filter(x => x.state === "deferred")],
     ["Resolved", work.filter(x => x.state === "resolved")], ["Observations", notes]];
-  return groups.map(([label, items]) => '<section class="feedback-group"><h3>' + label +
+  if (compact && groups.every(([, items]) => !items.length)) return "<p>No feedback yet.</p>";
+  return groups.filter(([, items]) => !compact || items.length).map(([label, items]) => '<section class="feedback-group"><h3>' + label +
     "</h3>" + (items.length ? items.map(item => {
       const available = context(p, item.shot, item.take);
       const attrs = ' data-shot="' + esc(JSON.stringify(item.shot)) + '"' +
@@ -378,8 +576,8 @@ function feedbackGroups(shot) {
       const blocked = item.kind === "flag" && item.state === "resolved" && work.some(x =>
         x.kind === "flag" && x.state !== "resolved" && x.shot === item.shot && x.take === item.take);
       const actions = {open: ["defer", "resolve"], deferred: ["resolve", "reopen"], resolved: blocked ? [] : ["reopen"]};
-      return '<article class="feedback-item"><small>Shot ' + esc(item.shot) +
-        (item.take == null ? "" : " · Take " + esc(identityLabel(item.take))) +
+      return '<article class="feedback-item"><small>Shot ' + esc(identityLabel(item.shot)) +
+        (item.take == null ? " · Shot context" : " · Take " + esc(identityLabel(item.take))) +
         (item.state ? " · " + (item.kind === "flag" ? "Flag" : "Correction") + " · " + esc(item.state) : "") + '</small><p>' + esc(item.text) + '</p><div class="row">' +
         (available ? '<button data-a="feedback-context"' + attrs + '>Open in Shots</button>' : '<small>Context unavailable</small>') +
         (actions[item.state] || []).map(action => '<button data-a="feedback-' + action +
@@ -392,42 +590,65 @@ function feedback() {
 }
 function identityLabel(id) {
   if (typeof id !== "string" || !id.trim()) return "[Missing ID]";
-  const unusual = /[\p{Cc}\p{Cf}\u2028\u2029"\\]/u;
+  const unusual = /^\s|\s$| {2,}|[\p{Cc}\p{Cf}\u2028\u2029"\\]|[^\S ]/u;
   if (!unusual.test(id)) return id;
-  return JSON.stringify(id).replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, char =>
+  return JSON.stringify(id).replace(/[\p{Cc}\p{Cf}\p{Z}]/gu, char =>
     char.split("").map(unit => "\\u" + unit.charCodeAt(0).toString(16).padStart(4, "0")).join(""));
 }
-function feedbackIdentity(s, viewing, take) {
-  return '<div class="feedback-identity"><div>Shot <strong>' + esc(identityLabel(s.id)) +
-    '</strong></div><div>Viewing <strong>' +
-    esc(viewing === "Take" ? (find(s.takes, take) || take != null ? identityLabel(take) : "No take") : viewing) +
-    '</strong></div><div>Selected <strong>' + esc(s.selected == null ? "None" : identityLabel(s.selected)) + '</strong></div></div>';
+function filmIdentity(s) {
+  const selected = selectedTake(s);
+  if (s.selected != null && !selected)
+    return "Invalid choice <strong>" + esc(identityLabel(s.selected)) + "</strong>. Repair the stored selection.";
+  return "In film <strong>" + esc(selected ? identityLabel(selected.id) : "None") + "</strong>";
 }
-function updateFeedbackScope() {
-  const draft = feedbackDraft;
-  $("#feedback-target").textContent = draft.id === null ? "Target: Whole shot" : "Target: Take " + identityLabel(draft.id);
-  $("#feedback-correction").hidden = draft.id === null;
-  $("#feedback-scope").hidden = draft.take === null;
-  $("#feedback-scope").textContent = draft.id === null ? "Return to viewed take" : "Note for whole shot instead";
+function orphanDrafts() {
+  return [...drafts.values()].filter(d => d.project === pid && !context(p,d.shot,d.id)).map(d =>
+    '<section><h3>Unavailable draft target · '+esc(identityLabel(d.shot))+' · '+esc(identityLabel(d.id))+'</h3><p>Copy your text or discard this draft.</p><textarea readonly>'+esc(d.text)+'</textarea><button data-a="discard-orphan" data-key="'+esc(draftKey(d.shot,d.id))+'">Discard draft</button></section>').join("");
 }
-function feedbackModal() {
-  if (reviewReloadRequired || feedbackDraft) return;
-  const s = current(), shot = s?.id, take = mode === "Take" ? tid ?? null : null;
-  if ((mode === "Take" && take === null && find(s?.takes || [], tid)) ||
-      !context(p, shot, take)) return notify("Feedback target is missing or ambiguous.");
-  feedbackDraft = {project: pid, revision: p.revision, shot, take, id: take,
-    notes: s.notes.map(n => ({...n}))};
-  $("dialog").innerHTML = '<form id="feedback-editor"><h2>Add feedback</h2>' +
-    feedbackIdentity(s, mode, tid) + '<p class="feedback-identity" id="feedback-target"></p>' +
-    '<label>Feedback text<textarea required maxlength="4000" name="note" rows="5"></textarea></label>' +
-    '<p role="alert" id="feedback-error"></p><div class="row shot-feedback-actions">' +
-    '<button type="button" id="feedback-scope" data-a="feedback-scope"></button>' +
-    '<button type="button" id="feedback-reload" hidden data-a="reload">Reload project</button>' +
-    '<button type="button" data-a="cancel">Cancel</button>' +
-    '<button id="feedback-submit" class="gold" value="note">Save note</button>' +
-    '<button id="feedback-correction" value="correction">Request correction</button></div></form>';
-  updateFeedbackScope();
-  $("dialog").showModal();
+function draftKey(shot, take) { return JSON.stringify([pid, shot, take]); }
+function activeDraft() { return drafts.get(draftKey(current()?.id, tid)); }
+function decisionBaseline(s) {
+  return {selected: s.selected ?? null, reviews: s.takes.map(t => [t.id, t.status])};
+}
+function sameDecisions(s, draft) {
+  const baseline = decisionBaseline(s);
+  const equal = (left,right) => {
+    if (left === right) return true;
+    if (!left || !right || typeof left !== "object" || typeof right !== "object" ||
+        Array.isArray(left) !== Array.isArray(right)) return false;
+    const keys = Object.keys(left);
+    return keys.length === Object.keys(right).length &&
+      keys.every(key => Object.hasOwn(right,key) && equal(left[key],right[key]));
+  };
+  return equal(baseline.selected,draft.selected) && equal(baseline.reviews,draft.reviews);
+}
+function newDraft(s, id, text) {
+  return {project: pid, revision:p.revision, shot:s.id, id, text,
+    notes:s.notes.map(n => ({...n})), ...decisionBaseline(s)};
+}
+function inlineFeedback(s,t) {
+  const draft = activeDraft(), stale = draft && (draft.revision !== p.revision || draft.error || draft.reread !== undefined);
+  return `<form id="feedback-editor"><label for="feedback-text">Notes on ${esc(identityLabel(t.id))}</label>
+    <div id="feedback-composer" ${draft ? "" : "hidden"}><div class="note-entry"><textarea id="feedback-text" name="note" rows="1" maxlength="4000" placeholder="Write a note…">${esc(draft?.text || "")}</textarea>
+    <div class="note-buttons"><button id="feedback-submit" value="note" disabled>Save note</button><button id="feedback-correction" value="correction" disabled>Request correction</button></div></div></div>
+    ${stale ? '<p role="alert">'+esc(draft.error || "Draft is out of date.")+' Reread and compare the latest take, decisions and feedback before continuing.</p>'+
+      btn("reload","Reread project")+(draft.reread === p.revision ? '<button type="button" data-a="continue-draft" data-media-required disabled>Continue on this take</button>' : "") : ""}
+    <button type="button" data-a="discard-draft" ${draft ? "" : "hidden"}>Discard draft</button>
+    </form>${feedbackGroups(s.id,true,t.id)}`;
+}
+function updateMediaControls() {
+  const playable = expanded && current() && mode === "Take" && mediaReady && validTake(current(),tid);
+  const draft = activeDraft();
+  const composer = $("#feedback-composer");
+  if (composer) composer.hidden = !playable && !draft;
+  const discard = $('[data-a="discard-draft"]');
+  if (discard) discard.hidden = !draft;
+  for (const el of document.querySelectorAll("[data-media-required]")) el.disabled = !playable || reviewReloadRequired || saving;
+  for (const id of ["#feedback-submit","#feedback-correction"]) {
+    const el = $(id);
+    if (el) el.disabled = !playable || reviewReloadRequired || !draft || !creativeNonblank.test(draft.text) ||
+      draft.revision !== p.revision || !!draft.error || draft.reread !== undefined;
+  }
 }
 function screening() {
   const f = find(p.exports, film),
@@ -563,11 +784,12 @@ async function decideBrief(action) {
   if (action === "submit" ? p.briefReview.status !== "draft" || !hasCreative(p) :
       !["request-changes", "approve"].includes(action) || p.briefReview.status !== "inReview") return;
   const previous = p.briefReview, content = creativeContent(p);
+  clearUndo();
   freezeEditor(true);
   try {
     const updated = await api("/save", {project, revision, op: "briefReview", action});
     if (pid !== project) return;
-    validateProject(updated);
+    validateProject(updated, project);
     const expected = {submit: "inReview", "request-changes": "draft", approve: "approved"}[action];
     const next = updated.briefReview;
     if (updated.revision !== revision + 1 || next.status !== expected ||
@@ -733,8 +955,6 @@ function showEditorStatus(message) {
 function discardEditor() {
   if (saving || loading) return false;
   if (editor && Object.keys(editorPatch()).length && !confirm("Discard unsaved brief edits?")) return false;
-  if (feedbackDraft && !confirm("Discard feedback draft?")) return false;
-  feedbackDraft = null;
   editor = null;
   reviewSession = null;
   $("dialog").close();
@@ -766,6 +986,7 @@ async function submitSection() {
     showEditorStatus("Request exceeds 65,536 bytes. Shorten or split the edit.");
     return;
   }
+  clearUndo();
   freezeEditor(true);
   showEditorStatus("Saving…");
   const controller = new AbortController();
@@ -828,10 +1049,18 @@ document.onclick = async (e) => {
   if (a === "reload") return load(pid || $("#projects").value);
   if (loading) return;
   if (a === "cancel") return discardEditor();
-  if (feedbackDraft) {
-    if (a === "feedback-scope" && !reviewReloadRequired && feedbackDraft.take !== null) {
-      feedbackDraft.id = feedbackDraft.id === null ? feedbackDraft.take : null;
-      updateFeedbackScope();
+  if (a === "discard-orphan") {
+    if (confirm("Discard this draft?")) { drafts.delete(e.target.closest("[data-a]").dataset.key); render(); }
+    return;
+  }
+  if (a === "discard-draft") {
+    if (confirm("Discard this draft?")) { drafts.delete(draftKey(current().id,tid)); render(); }
+    return;
+  }
+  if (a === "continue-draft") {
+    const draft = activeDraft();
+    if (draft?.reread === p.revision && mediaReady && validTake(current(),tid)) {
+      drafts.set(draftKey(current().id,tid),newDraft(current(),tid,draft.text)); render();
     }
     return;
   }
@@ -855,18 +1084,42 @@ document.onclick = async (e) => {
   if (a.startsWith("section-")) return sectionModal(a.slice(8));
   if (["new", "edit", "add"].includes(a)) return modal(a);
   if (a === "browse-prev" || a === "browse-next") return browseQuestion(a === "browse-prev" ? -1 : 1);
-  if (a === "add-feedback") return feedbackModal();
+  if (a === "preview" || a === "chosen") {
+    if (!expanded || !current()) return;
+    const s = current();
+    const raw = e.target.closest("[data-a]").dataset.take;
+    const target = a === "chosen" ? selectedTake(s)?.id : raw ? JSON.parse(raw) : null;
+    if (typeof target !== "string" || !context(p, s.id, target)) return notify("Take target is missing or ambiguous.");
+    tid = target; mode = "Take"; moreOpen = false; setPreference(s,mode);
+    render();
+    $('.take-card[aria-pressed="true"]')?.focus?.({preventScroll: true});
+    return;
+  }
+  if (a === "more") { moreOpen = !moreOpen; return render(); }
+  if (pickerOps.includes(a)) {
+    if (a === "undo") {
+      if (!current() || !undoEdit || undoEdit.shot !== current()?.id || undoEdit.revision !== p.revision) return;
+      return save(a, {id: undoEdit.id}).catch(err => notify(err.message));
+    }
+    if (!expanded || !current() || mode !== "Take" || !validTake(current(), tid) || (a === "use" && !mediaReady)) return;
+    return save(a, {id: tid}).catch(err => notify(err.message));
+  }
   if (a === "feedback-context") {
     const dataset = e.target.closest("[data-a]").dataset;
     const shot = JSON.parse(dataset.shot);
     const take = dataset.take === undefined ? null : JSON.parse(dataset.take);
     const s = context(p, shot, take);
     if (!s) return;
+    if (tab !== 0 || current() !== s) clearUndo();
+    moreOpen = false;
     tab = 0;
-    index = p.shots.indexOf(s);
+    index = p.shots.indexOf(s); expanded = true; unavailableShot = undefined;
     tid = take ?? chosen(s)?.id;
-    mode = "Take";
-    return render();
+    mode = take == null ? startingMode(s) : "Take";
+    historyOpen = take == null;
+    render();
+    revealTile();
+    return;
   }
   if (a.startsWith("feedback-")) return save("feedbackTransition", {
     item: Number(e.target.closest("[data-a]").dataset.item), action: a.slice(9)
@@ -874,41 +1127,70 @@ document.onclick = async (e) => {
   if (a.startsWith("tab")) {
     const next = +a.slice(3);
     if (tab === 2 && next !== tab) questionIndex = 0;
+    if (tab !== next) { clearUndo(); if (next === 0) expanded = false; }
+    moreOpen = false;
     tab = next;
   }
-  else if (a.startsWith("jump")) return jump(+a.slice(4));
+  else if (a === "collapse") return collapse();
+  else if (a.startsWith("preset-")) {
+    preset = a.slice(7);
+    if (expanded && current()) followSource(current());
+    moreOpen = false; render(); if (expanded) revealTile(); return;
+  }
+  else if (a === "inspect-takes") {
+    tid = selectedTake(current())?.id ?? current().takes.at(-1)?.id;
+    mode = "Take"; moreOpen = false;
+  }
+  else if (a.startsWith("jump")) return jump(+a.slice(4),true);
   else if (["prev", "next"].includes(a))
     return jump(
-      (index + (a === "next" ? 1 : -1) + p.shots.length) % p.shots.length,
+      Math.max(0, Math.min(p.shots.length - 1, index + (a === "next" ? 1 : -1))),
     );
-  else if (["Take", "Storyboard", "Previs"].includes(a)) mode = a;
+  else if (sourceModes.includes(a)) {
+    if (a === "Take" && tid === undefined) tid = selectedTake(current())?.id ?? current().takes.at(-1)?.id;
+    mode = a; setPreference(current(),a); moreOpen = false;
+  }
   else if (["select", "mix", "export"].includes(a))
     return save(a, { id: a === "mix" ? mix : a === "export" ? film : tid });
-  else return save("review", { id: tid, status: a });
+  else if (expanded && current() && mode === "Take" && validTake(current(), tid) &&
+      (current().selected == null || selectedTake(current())))
+    return save("review", { id: tid, status: a }).catch(err => notify(err.message));
   render();
 };
 document.onchange = (e) => {
   const v = e.target.value;
   if (saving) { if (e.target.id === "projects") e.target.value = pid; return; }
   if (loading && e.target.id !== "projects") return;
-  if (feedbackDraft && e.target.id !== "projects") {
-    if (e.target.id === "takes") e.target.value = JSON.stringify(tid) ?? "";
+  if (e.target.dataset?.sourceIndex !== undefined) {
+    const i = Number(e.target.dataset.sourceIndex);
+    const gridScroll = $("#shot-list")?.scrollTop || 0;
+    const restoreSourceFocus = () => {
+      $(`select[data-source-index="${i}"]`)?.focus?.({preventScroll:true});
+      const grid = $("#shot-list");
+      if (grid) grid.scrollTop = gridScroll;
+    };
+    setPreference(p.shots[i],v);
+    if (expanded && index === i) { mode = v; if (v==="Take" && tid===undefined) tid = selectedTake(current())?.id; moreOpen = false; }
+    if (expanded && index !== i) {
+      const oldGrid = $("#shot-list");
+      if (oldGrid) {
+        const temporary = document.createElement("div");
+        temporary.innerHTML = shots();
+        const nextGrid = temporary.querySelector("#shot-list");
+        oldGrid.children[0].replaceWith(nextGrid.children[0]);
+        bindTileMedia();
+        if (preferenceStorageFailed) notify("Source preferences are available for this session only.");
+        restoreSourceFocus();
+        return;
+      }
+    }
+    render();
+    restoreSourceFocus();
     return;
   }
   switch (e.target.id) {
     case "projects":
       return load(v);
-    case "takes": {
-      let target;
-      try { target = JSON.parse(v); } catch {}
-      if (typeof target !== "string" || !context(p, current()?.id, target)) {
-        e.target.value = JSON.stringify(tid) ?? "";
-        return notify("Take target is missing or ambiguous.");
-      }
-      tid = target;
-      mode = "Take";
-      break;
-    }
     case "film":
       film = v;
       mix = "";
@@ -924,7 +1206,6 @@ document.onchange = (e) => {
 document.onsubmit = async (e) => {
   e.preventDefault();
   if (saving || loading || reviewReloadRequired) return;
-  if (feedbackDraft && e.target.id !== "feedback-editor") return;
   if (e.target.id === "section-editor") return submitSection();
   const op = e.target.id,
     d = Object.fromEntries(new FormData(e.target));
@@ -938,14 +1219,14 @@ document.onsubmit = async (e) => {
       }
       await load(d.project);
     } else if (op === "feedback-editor") {
-      const draft = feedbackDraft;
+      const draft = activeDraft();
+      if (!mediaReady || mode !== "Take" || draft?.revision !== p.revision || draft?.error || draft?.reread !== undefined) return;
       const note = d.note.replace(/^[\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/g, "");
       if (!draft || !note || [...note].length > 4000) throw Error("Enter feedback text (up to 4000 characters).");
       const op = e.submitter?.value === "correction" ? "correction" : "note";
       if (op === "correction" && draft.id === null) throw Error("Correction requires a take target.");
       if (!await save(op, {note, shot: draft.shot, id: draft.id}, draft)) return;
-      feedbackDraft = null;
-    }
+      }
     else if (op === "edit") {
       for (const [key, { original, displayed }] of Object.entries(initialEditor)) {
         if (d[key] === displayed) d[key] = original;
@@ -962,15 +1243,31 @@ document.onsubmit = async (e) => {
   }
 };
 document.oninput = (e) => {
+  if (e.target.id === "feedback-text" && !saving) {
+    const key = draftKey(current().id,tid);
+    const draft = activeDraft() || newDraft(current(),tid,e.target.value);
+    draft.text = e.target.value;
+    if (draft.text) drafts.set(key,draft); else drafts.delete(key);
+    updateMediaControls();
+    return;
+  }
   if (!editor || saving) return;
   if (e.target.name === "nextAction") editor.nextActionTouched = true;
   if (!editor.reloadRequired) showEditorStatus(Object.keys(editorPatch()).length ? "Unsaved edits" : "");
 };
 $("dialog").oncancel = (e) => {
-  if (saving || editor || reviewSession || feedbackDraft) { e.preventDefault(); discardEditor(); }
+  if (saving || editor || reviewSession) { e.preventDefault(); discardEditor(); }
+};
+document.onkeydown = e => {
+  if (saving || loading || tab !== 0 || !expanded || e.altKey || e.ctrlKey || e.shiftKey || e.metaKey || $("dialog").open) return;
+  if (e.target.closest?.("input,textarea,select,video,audio,[contenteditable],dialog")) return;
+  if (e.key === "Escape" && moreOpen) { e.preventDefault(); moreOpen=false; render(); return; }
+  if (e.target.closest?.(".take-menu")) return;
+  if (e.key === "Escape") { e.preventDefault(); collapse(); }
+  else if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); jump(index+(e.key==="ArrowRight"?1:-1)); }
 };
 window.onbeforeunload = (e) => {
-  if (saving || feedbackDraft || (editor && Object.keys(editorPatch()).length)) {
+  if (saving || drafts.size || (editor && Object.keys(editorPatch()).length)) {
     e.preventDefault();
     e.returnValue = "";
   }

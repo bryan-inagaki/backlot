@@ -1,0 +1,13 @@
+{
+  "action": "add",
+  "after": "451619e2e9116afde95ec5774f241ba963e4af3671b8dc2a132b43f9550adf63",
+  "approved_tests": [
+    "checkable",
+    "durable",
+    "not-obvious",
+    "specific"
+  ],
+  "before": "b38e4974d800afe3b71706fe543c60c80a4b7109c607294addf5431cfb9dbdb3",
+  "id": "mock-first",
+  "key": "58c43b46a609e551e12550eaf964861c9539c6ef587d36cc61124bed04c9bea1"
+}

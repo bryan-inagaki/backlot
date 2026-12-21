@@ -12,7 +12,7 @@ python3 backlot.py serve --open
 
 Open [Backlot](http://127.0.0.1:4270) while the server is running. Stop it with Control-C in Terminal. The server listens only on this computer. No account, provider key or package installation is needed for review. Importing video takes requires FFmpeg and ffprobe on PATH.
 
-- **Shots** opens the selected take. Switch between revisions, storyboard and previs. Approve a take, then select it. Marking that take as rejected or needing work clears its selection. Notes stay with the shot and identify the take when applicable. Times are minutes, seconds and frames. The end frame is exclusive.
+- **Shots** opens a single grid in My mix. Tap a shot to expand its review area above the grid, and tap it again or Collapse to close. My mix remembers each shot’s source in this browser. Boards, Pre-vis and Film picks temporarily show those sources across the grid, with gaps labeled. Switch between takes, storyboard and pre-vis in the review area. Tap a thumbnail to preview it, then tap **Use in film** to approve and choose it in one save. Marking that take as rejected or needing work clears its selection. Notes stay with the shot and identify the take when applicable. Times are minutes, seconds and frames. The end frame is exclusive.
 - **Film & sound** plays existing files. Changing a dropdown auditions a version. Select a mix to save the preference. Choose embedded audio to hear the export itself. Separate audio playback is approximate and starts at film time zero. Changes to the shot list never rewrite existing exports.
 - **Brief** opens first for projects with no shots. Read the concept, explore open questions and keep the saved next action, references and continuity notes within reach.
 - **＋** creates a project. Pick a unique lowercase folder ID. Add shots in order with frame counts, action and camera directions.
@@ -187,20 +187,20 @@ including unchanged saves. Approval snapshots are available through
 
 ### Feedback inbox
 
-In Shots, check **Viewing** and **Selected** beside the player, then choose
-**Add feedback** and write your text. **Save note** records an observation and
-**Request correction** opens tracked work on the viewed take. Choose
-**Note for whole shot instead** to save a shot-wide note, or return to the
-viewed take without losing your text. Storyboard, Previs and empty take views
-offer shot-wide notes. Saving **Needs work** separately opens a flag for that take,
-unless it already has an unresolved flag.
+In Shots, preview a take and write under **Notes on [take ID]**.
+**Save note** records an observation and **Request correction** opens tracked
+work on that take. Drafts stay with their original take while you inspect
+other sources. Saving **Needs work** separately opens a flag for the take,
+unless it already has an unresolved flag. Historical shot-wide notes remain
+available through Feedback.
 
 Open **Feedback** to review open, deferred and resolved work alongside
 observations. **Open in Shots** returns to the original shot and take.
 Use **Defer**, **Resolve** or **Reopen** to manage tracked work. These actions
 leave the take review and selection alone. A later take review or attachment
-keeps existing feedback, including resolved items. If a save fails, copy
-any draft text and reload the project before trying again.
+keeps existing feedback, including resolved items. If a save fails or another edit advances the revision, reread the project,
+compare the current take and feedback with your draft, then choose **Continue
+on this take** before explicitly saving again.
 
 Feedback creations and transitions are recorded in the existing
 `python3 backlot.py changes PROJECT --since N` activity report.
@@ -246,3 +246,18 @@ confirmation is safe. Revisions before the activity baseline, future or
 backwards confirmations, and invalid records are rejected. If a newer revision
 arrived, run `review show` again and report the remaining changes without
 confirming them. Reread after an uncertain save before deciding whether to retry.
+
+### Choosing takes in Shots
+
+Tap a thumbnail to preview the take. The gold outline shows the preview and
+the green check marks the take in film. Use the In film shortcut to return to
+that take. **Use in film** approves and chooses the viewed take in one save.
+The More menu offers removal, rejection, restoration, standalone approval and
+Needs work. Undo the most recent eligible decision using the Undo button.
+Selection is the project's choice for the shot and existing exports are retained.
+If a save is uncertain, reload the project before retrying.
+
+For future Backlot screen changes, test a functional mock with realistic local
+fixtures on the filmmaker's iPad over Tailscale before spec approval. Iterate
+until agreed, then compare the implemented screen against the approved mock.
+Keep private links, identities and footage out of the repository.
