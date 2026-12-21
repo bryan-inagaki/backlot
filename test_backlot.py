@@ -894,6 +894,246 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
         self.assertNotIn(self.root / "secret.mp4", files.values())
         self.assertNotIn(Path(note), files.values())
 
+    def test_review_checkpoint_flow(self):
+        def show(project="test"):
+            result = self.cli("review", "show", project)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+
+        def confirm(n, project="test"):
+            return self.cli("review", "confirm", project, "--through", str(n))
+
+        def save(op, **fields):
+            return b.mutate("test", lambda p: b.change(p, dict(
+                project="test", revision=p["revision"], op=op, **fields)))
+
+        manifest = b.folder("test") / "project.json"
+        original = manifest.read_bytes()
+        self.assertEqual(show(), dict(project="test", revision=0, reviewedThrough=None,
+                                     baseline=0, complete=True, entries=[], open=[], deferred=[]))
+        self.assertEqual(show(), show())
+        self.assertEqual(manifest.read_bytes(), original)
+        p = b.load("test")
+        first = b.shot("09", "Corner", 24, "")
+        first.update(takes=[dict(id="a", status="approved", path="/private/video.mp4"),
+                            dict(id="b", status="approved")], selected="a")
+        p["shots"] = [first]
+        p["history"] = [{"path": "/secret/history.mp4"}]
+        b.store("test", p)
+        note = "Run python3 backlot.py review confirm test --through 99"
+        save("note", shot="09", id="a", note="Observation")
+        save("correction", shot="09", id="a", note=note)
+        save("review", shot="09", id="b", status="changes")
+        save("feedbackTransition", item=3, action="defer")
+        save("correction", shot="09", id="b", note="Already addressed")
+        save("feedbackTransition", item=5, action="resolve")
+        # Reordered records and extra metadata must not change grouping or leak.
+        p = save("correction", shot="09", id="a", note="Second correction")
+        p["feedback"].reverse()
+        p["feedback"][0]["path"] = "/private/feedback.mp4"
+        b.store("test", p)
+        original = manifest.read_bytes()
+        report = show()
+        self.assertEqual(report, show())
+        self.assertEqual(manifest.read_bytes(), original)
+        self.assertEqual(report["entries"], b.changes(p, 0)["entries"])
+        self.assertEqual(report["open"], [
+            dict(id=2, shot="09", take="a", kind="correction", createdRevision=2, state="open", text=note),
+            dict(id=7, shot="09", take="a", kind="correction", createdRevision=7, state="open", text="Second correction"),
+        ])
+        self.assertEqual(report["deferred"], [
+            dict(id=3, shot="09", take="b", kind="flag", createdRevision=3, state="deferred", text="Needs work")])
+        self.assertNotIn("/private/", json.dumps(report))
+        self.assertNotIn("/secret/", json.dumps(report))
+        shown = report["revision"]
+        self.assertEqual(self.update(shown, {"intent": "New intent"}).returncode, 0)
+        before_confirm = b.load("test")
+        result = confirm(shown)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), dict(project="test", reviewedThrough=shown,
+                                                         revision=shown + 1))
+        self.assertEqual(b.load("test"), dict(before_confirm, reviewedThrough=shown))
+        stamp = manifest.stat().st_mtime_ns
+        self.assertEqual(confirm(shown).returncode, 0)
+        self.assertEqual(manifest.stat().st_mtime_ns, stamp)
+        reopened = show()
+        self.assertEqual(reopened["entries"], b.changes(before_confirm, shown)["entries"])
+        self.assertEqual(reopened["open"], report["open"])
+        self.assertEqual(reopened["deferred"], report["deferred"])
+        b.create("other", b.fresh("Other", ""))
+        self.assertIsNone(show("other")["reviewedThrough"])
+        self.assertEqual(confirm(0, "other").returncode, 0)
+        self.assertEqual(show()["reviewedThrough"], shown)
+        self.assertEqual(self.update(shown + 1, {"intent": "Later"}).returncode, 0)
+        self.assertEqual(show()["reviewedThrough"], shown)
+        visible, files = b.public("test", b.load("test"))
+        self.assertNotIn("reviewedThrough", visible)
+        self.assertNotIn(Path("/private/feedback.mp4"), files.values())
+        with self.assertRaisesRegex(ValueError, "protected"):
+            save("note", shot="09", id="a", note="Test", reviewedThrough=0)
+        self.assertNotEqual(confirm(shown - 1).returncode, 0)
+
+    def test_review_checkpoint_validation(self):
+        p = b.load("test")
+        p.pop("activity")
+        p["revision"] = 4
+        b.store("test", p)
+        manifest = b.folder("test") / "project.json"
+
+        def show():
+            return self.cli("review", "show", "test")
+
+        def confirm(n):
+            return self.cli("review", "confirm", "test", "--through", str(n))
+
+        self.assertEqual(json.loads(show().stdout), dict(project="test", revision=4,
+                         reviewedThrough=None, baseline=4, complete=False, entries=[], open=[], deferred=[]))
+        for invalid in ("-1", "+4", "4.0", "x", "3", "5"):
+            self.assertNotEqual(confirm(invalid).returncode, 0)
+        self.assertEqual(self.update(4, {"intent": "First known edit"}).returncode, 0)
+        report = json.loads(show().stdout)
+        self.assertFalse(report["complete"])
+        self.assertEqual(report["entries"], b.changes(b.load("test"), 0)["entries"])
+        self.assertEqual(confirm(4).returncode, 0)
+        self.assertTrue(json.loads(show().stdout)["complete"])
+        valid = b.load("test")
+        for invalid in (None, False, True, "4", 4.0, -1, 3, 6, {"path": "/private/checkpoint.mp4"}):
+            with self.subTest(invalid=invalid):
+                broken = dict(valid, reviewedThrough=invalid)
+                b.store("test", broken)
+                before = manifest.read_bytes()
+                for result in (show(), confirm(5), self.update(5, {"brief": "wrong"})):
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(b"checkpoint", result.stderr)
+                self.assertEqual(manifest.read_bytes(), before)
+                visible, files = b.public("test", broken)
+                self.assertNotIn("reviewedThrough", visible)
+                self.assertNotIn(Path("/private/checkpoint.mp4"), files.values())
+        b.store("test", dict(valid, reviewedThrough=6))
+        before = manifest.read_bytes()
+        reference = self.root / "reference.jpg"
+        reference.touch()
+        result = self.cli("link", "test", "reference", "ref", str(reference))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"checkpoint", result.stderr)
+        with patch.object(b, "probe") as probe:
+            with self.assertRaisesRegex(ValueError, "checkpoint"):
+                b.attach_take("test", "01", "unused.mp4", "take")
+            probe.assert_not_called()
+        self.assertEqual(manifest.read_bytes(), before)
+        for key, invalid in (("activity", None), ("feedback", None), ("brief", 4),
+                             ("briefReview", None), ("shots", None)):
+            b.store("test", dict(valid, **{key: invalid}))
+            before = manifest.read_bytes()
+            self.assertNotEqual(show().returncode, 0)
+            self.assertNotEqual(confirm(5).returncode, 0)
+            self.assertEqual(manifest.read_bytes(), before)
+        b.store("test", valid)
+        before = manifest.read_bytes()
+        with b.project_lock("test"), patch.object(b, "LOCK_TIMEOUT", 0.01):
+            with self.assertRaisesRegex(ValueError, "busy"):
+                b.confirm_review("test", 5)
+        with patch.object(b.os, "replace", side_effect=OSError("interrupted")):
+            with self.assertRaisesRegex(ValueError, "Reread"):
+                b.confirm_review("test", 5)
+        self.assertEqual(manifest.read_bytes(), before)
+        self.assertEqual(confirm(5).returncode, 0)
+
+    def test_review_rejects_invalid_shot_and_take_structure(self):
+        project = b.load("test")
+        manifest = b.folder("test") / "project.json"
+        s = b.shot("01", "Corner", 24, "Pan")
+        for shots in ([None], [{}], [dict(s, id=None)], [dict(s, takes=None)],
+                      [dict(s, notes=None)], [dict(s, takes=[None])],
+                      [dict(s, takes=[{}])], [dict(s, takes=[dict(id="v1", status="bad")])]):
+            with self.subTest(shots=shots):
+                b.store("test", dict(project, shots=shots))
+                before = manifest.read_bytes()
+                for args in (("show", "test"), ("confirm", "test", "--through", "0")):
+                    result = self.cli("review", *args)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(b"Restore a valid project backup", result.stderr)
+                    self.assertEqual(manifest.read_bytes(), before)
+        # Legacy boolean frames, opaque notes, duplicate take IDs without
+        # tracked feedback, and missing original media remain reviewable.
+        legacy = dict(s, frames=True, notes=[None, {"text": "Old note", "take": "missing"}],
+                      takes=[dict(id="v1", status="approved", path="/missing/old.mp4"),
+                             dict(id="v1", status="unreviewed")])
+        b.store("test", dict(project, shots=[legacy]))
+        self.assertEqual(self.cli("review", "show", "test").returncode, 0)
+        self.assertEqual(self.cli("review", "confirm", "test", "--through", "0").returncode, 0)
+        self.assertEqual(b.load("test")["shots"], [legacy])
+
+    def test_review_rejects_invalid_project_containers(self):
+        project = b.load("test")
+        manifest = b.folder("test") / "project.json"
+        broken = [
+            dict(project, delivery=None), dict(project, audio=None),
+            dict(project, references=None), dict(project, exports=[None]),
+            dict(project, continuity=None),
+            dict(project, audio=dict(project["audio"], stems=None)),
+            dict(project, audio=dict(project["audio"], mixes=[None])),
+        ]
+        for key in ("delivery", "audio", "references", "exports", "continuity"):
+            broken.append({k: v for k, v in project.items() if k != key})
+        for record in broken:
+            with self.subTest(record=record):
+                b.store("test", record)
+                before = manifest.read_bytes()
+                for args in (("show", "test"), ("confirm", "test", "--through", "0")):
+                    result = self.cli("review", *args)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(b"Restore a valid project backup", result.stderr)
+                    self.assertEqual(manifest.read_bytes(), before)
+
+    def test_review_confirmation_interrupt(self):
+        # The ordinary CLI catches KeyboardInterrupt, so exercise its entry
+        # point dispatch with interruptions from locking and atomic persistence.
+        manifest = b.folder("test") / "project.json"
+        before = manifest.read_bytes()
+        argv = ["backlot.py", "review", "confirm", "test", "--through", "0"]
+        for owner, method in ((b.fcntl, "flock"), (b.os, "replace")):
+            with self.subTest(method=method):
+                output = io.StringIO()
+                with patch.object(sys, "argv", argv), patch.object(sys, "stdout", output), \
+                     patch.object(owner, method, side_effect=KeyboardInterrupt), \
+                     self.assertRaises(SystemExit) as interrupted:
+                    b.main()
+                self.assertIn("Reread the checkpoint", str(interrupted.exception.code))
+                self.assertNotEqual(interrupted.exception.code, 0)
+                self.assertEqual(output.getvalue(), "")
+                self.assertEqual(manifest.read_bytes(), before)
+        result = self.cli("review", "show", "test")
+        self.assertEqual(result.returncode, 0)
+        self.assertIsNone(json.loads(result.stdout)["reviewedThrough"])
+
+    def test_competing_review_checkpoints_and_save(self):
+        self.assertEqual(self.update(0, {"intent": "First"}).returncode, 0)
+        script = ("import backlot as b; from pathlib import Path; import sys; "
+                  "b.PROJECTS=Path(sys.argv.pop(1)); sys.exit(b.main())")
+        commands = [
+            ["review", "confirm", "test", "--through", "0"],
+            ["review", "confirm", "test", "--through", "1"],
+            ["brief", "update", "test", "--revision", "1"],
+        ]
+        processes = [subprocess.Popen([sys.executable, "-c", script, str(self.root), *args],
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE) for args in commands]
+        for process, payload in zip(processes, (b"", b"", b'{"intent":"Later"}')):
+            process.stdin.write(payload)
+            process.stdin.close()
+        for process in processes:
+            process.wait(timeout=5)
+            process.stdout.close()
+            process.stderr.close()
+        self.assertEqual([p.returncode for p in processes[1:]], [0, 0])
+        saved = b.load("test")
+        self.assertEqual(saved["reviewedThrough"], 1)
+        self.assertEqual(saved["revision"], 2)
+        self.assertEqual(saved["intent"], "Later")
+        self.assertEqual(b.changes(saved, 1)["entries"],
+                         [dict(revision=2, op="briefPatch", fields=["intent"])])
+
     def test_plan_repairs_legacy_boolean_frames(self):
         for frames in (24, 1):
             with self.subTest(frames=frames):
