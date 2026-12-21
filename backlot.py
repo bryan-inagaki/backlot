@@ -232,11 +232,59 @@ def changes(p, since):
                 entries=[entry for entry in record["entries"] if entry["revision"] > since])
 
 
+def reviewed_through(p, activity):
+    if "reviewedThrough" not in p:
+        return None
+    n = p["reviewedThrough"]
+    require(type(n) is int and activity["baseline"] <= n <= current_revision(p),
+            "Invalid reviewedThrough checkpoint. Restore a valid project backup before continuing.")
+    return n
+
+
+def review_snapshot(pid, p):
+    require(isinstance(p, dict) and isinstance(p.get("title"), str)
+            and isinstance(p.get("shots"), list),
+            "Invalid project record. Restore a valid project backup before continuing.")
+    try:
+        brief_record(p)
+        activity = activity_record(p)
+        through = reviewed_through(p, activity)
+    except (KeyError, TypeError, AttributeError):
+        raise ValueError("Invalid project record. Restore a valid project backup before continuing.") from None
+    cursor = through if through is not None else 0
+    outstanding = sorted(feedback_record(p), key=lambda item: item["createdRevision"])
+    return dict(project=pid, revision=current_revision(p), reviewedThrough=through,
+                baseline=activity["baseline"], complete=cursor >= activity["baseline"],
+                entries=[entry for entry in activity["entries"] if entry["revision"] > cursor],
+                **{state: [{key: item[key] for key in FEEDBACK_FIELDS}
+                           for item in outstanding if item["state"] == state]
+                   for state in ("open", "deferred")})
+
+
+def confirm_review(pid, through):
+    with project_lock(pid):
+        p = load(pid)
+        snapshot = review_snapshot(pid, p)
+        require(snapshot["baseline"] <= revision(through) <= snapshot["revision"],
+                "Review revision is outside saved activity coverage. Reread the project.")
+        previous = snapshot["reviewedThrough"]
+        require(previous is None or through >= previous,
+                "Review checkpoint cannot move backwards. Reread the project.")
+        if through != previous:
+            p["reviewedThrough"] = through
+            try:
+                store(pid, p)
+            except OSError as err:
+                raise ValueError("Could not confirm review. Reread the checkpoint before retrying: " + str(err)) from err
+        return dict(project=pid, reviewedThrough=through, revision=snapshot["revision"])
+
+
 def mutate(pid, apply):
     with project_lock(pid):
         p = load(pid)
         n = current_revision(p)
         activity = activity_record(p)
+        reviewed_through(p, activity)
         record = brief_record(p)
         p["briefReview"] = record["briefReview"]
         event = apply(p)
@@ -422,7 +470,7 @@ def change(p, data):
     require(not {"feedback", "state", "kind", "createdRevision", "item"} & data.keys()
             or (op == "feedbackTransition" and set(data) ==
                 {"project", "revision", "op", "item", "action"}), "Protected feedback metadata.")
-    require(not {"briefReview", "reviewWarning", "submission", "approvals"} & data.keys()
+    require(not {"briefReview", "reviewWarning", "submission", "approvals", "reviewedThrough"} & data.keys()
             and (op == "review" or "status" not in data),
             "Review metadata is protected.")
     if op == "briefReview":
@@ -620,7 +668,7 @@ def add_take(pid, p, s, path, uid):
 def attach_take(pid, sid, path, uid):
     p = load(pid)
     brief_record(p)
-    activity_record(p)
+    reviewed_through(p, activity_record(p))
     s = pick(p["shots"], sid)
     add_take(pid, p, s, path, uid)
     take = s["takes"][-1]
@@ -847,7 +895,7 @@ def public(pid, p):
 
     brief = brief_record(p)
     # Questions are notes, including opaque legacy entries, never media.
-    record = walk({key: value for key, value in p.items() if key not in ("openQuestions", "briefReview", "reviewWarning", "history", "activity", "feedback", "shots")})
+    record = walk({key: value for key, value in p.items() if key not in ("openQuestions", "briefReview", "reviewWarning", "history", "activity", "feedback", "shots", "reviewedThrough")})
     record["feedback"] = [{key: item[key] for key in FEEDBACK_FIELDS} for item in feedback_record(p)]
     record["shots"] = []
     for s in p["shots"]:
@@ -951,7 +999,7 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(n), object_pairs_hook=unique_keys)
             pid = slug(data["project"])
             if path == "/create":
-                require(not {"briefReview", "reviewWarning", "submission", "approvals", "status"} & data.keys(),
+                require(not {"briefReview", "reviewWarning", "submission", "approvals", "status", "reviewedThrough"} & data.keys(),
                         "Review metadata is protected.")
                 p = fresh(
                     data["title"],
@@ -1033,6 +1081,11 @@ def main():
     activity = cmds.add_parser("changes")
     activity.add_argument("project")
     activity.add_argument("--since", required=True, type=cli_revision)
+    review = cmds.add_parser("review").add_subparsers(dest="review_action", required=True)
+    review.add_parser("show").add_argument("project")
+    confirm = review.add_parser("confirm")
+    confirm.add_argument("project")
+    confirm.add_argument("--through", required=True, type=cli_revision)
     brief = cmds.add_parser("brief").add_subparsers(dest="brief_action", required=True)
     brief.add_parser("show").add_argument("project")
     update = brief.add_parser("update")
@@ -1060,6 +1113,12 @@ def main():
         create(args.project, fresh(args.title, ""))
     elif args.action == "changes":
         print(json.dumps(changes(load(args.project), args.since), ensure_ascii=False))
+    elif args.action == "review":
+        if args.review_action == "show":
+            record = review_snapshot(args.project, load(args.project))
+        else:
+            record = confirm_review(args.project, args.through)
+        print(json.dumps(record, ensure_ascii=False))
     elif args.action == "brief":
         if args.brief_action == "show":
             p = load(args.project)
@@ -1096,7 +1155,7 @@ def main():
                     "Unsupported video file.")
             p = load(args.project)
             brief_record(p)
-            activity_record(p)
+            reviewed_through(p, activity_record(p))
             meta = probe(path)
         mutate(args.project, lambda p: link(p, args, meta, path))
     elif args.action == "attach":

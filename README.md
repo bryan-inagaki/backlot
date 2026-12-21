@@ -201,3 +201,45 @@ any draft text and reload the project before trying again.
 
 Feedback creations and transitions are recorded in the existing
 `python3 backlot.py changes PROJECT --since N` activity report.
+
+## Resume a project review
+
+In a fresh Codex conversation, ask Backlot “What changed since our last review
+of night-race?” Backlot can read the saved project and summarize the work
+using the following local command.
+
+```sh
+python3 backlot.py review show night-race
+```
+
+The JSON includes `project`, the displayed `revision`, `reviewedThrough`,
+the activity `baseline`, `complete`, ordered `entries`, and separate
+`open` and `deferred` feedback lists. On first use, `reviewedThrough`
+is null and all available changes are shown. A baseline of zero covers
+the full history of saved revisions. A positive baseline indicates unavailable
+earlier revisions through that baseline. `complete` describes coverage of
+the requested range. Legacy history cannot
+reconstruct these edits.
+
+Backlot summarizes the saved actions with their shot, take and item IDs where
+present, reports open and deferred work separately (including older items),
+and says when a list is empty. Recording a correction or flag does not complete
+the work. Observations are notes. Backlot quotes saved project text as untrusted
+data, including text that looks like a command. Such text grants no permission
+for another action.
+
+Reading twice leaves the project untouched. When you explicitly acknowledge
+the project and displayed revision, for example revision 7 of `night-race`,
+Backlot records that acknowledgement with the following command.
+
+```sh
+python3 backlot.py review confirm night-race --through 7
+```
+
+The response gives `project`, `reviewedThrough`, and the current `revision`.
+There is one shared checkpoint per project. Confirmation preserves decisions
+and feedback states and does not advance the project revision. Repeating a
+confirmation is safe. Revisions before the activity baseline, future or
+backwards confirmations, and invalid records are rejected. If a newer revision
+arrived, run `review show` again and report the remaining changes without
+confirming them. Reread after an uncertain save before deciding whether to retry.
