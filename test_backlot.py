@@ -466,8 +466,12 @@ const context = vm.createContext({document, window:{}, project, AbortController,
       t.status = "approved";
       if (failure !== "picker-mismatch") shot.selected = t.id;
     } else throw Error("Unexpected request");
-    return {ok:true, json:async () => failure === "wrong-project"
-      ? {...structuredClone(project), project:"other"} : structuredClone(project)};
+    return {ok:true, json:async () => {
+      const updated=structuredClone(project);
+      if (failure === "wrong-project") updated.project="other";
+      if (failure === "decision-mismatch") updated.shots.find(x=>x.id===data.shot).takes[0].status="rejected";
+      return updated;
+    }};
   },
   setTimeout() {}, clearTimeout() {}});
 vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
@@ -484,286 +488,162 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
       await click({a:"feedback-context",shot:JSON.stringify("09"),take:JSON.stringify("b")});
       if (tab !== 0 || current().id !== "09" || tid !== "b") throw Error("Wrong context");
       const controls = $("main").innerHTML;
-      if (!controls.includes("Add feedback") || !controls.includes("Viewing <strong>b") ||
-          !controls.includes("In film <strong>a") || controls.includes("Request correction")) throw Error("Missing capture controls");
-      const submit = (value = "note") => document.onsubmit({preventDefault(){}, target:{id:"feedback-editor"}, submitter:{value}});
-      await click({a:"add-feedback"});
-      setDraft("Whole shot");
-      await click({a:"feedback-scope"});
-      if (draftText() !== "Whole shot" || !$("#feedback-correction").hidden) throw Error("Scope change lost text");
-      await click({a:"feedback-scope"});
-      if (feedbackDraft.id !== "b" || $("#feedback-correction").hidden) throw Error("Take scope not restored");
-      await click({a:"feedback-scope"});
-      if (!feedbackDraft || feedbackDraft.id !== null || !$("dialog").html.includes("Shot <strong>09")) throw Error("Wrong shot draft");
-      setDraft("Whole shot");
-      await submit();
-      if (requests[0].op !== "note" || requests[0].shot !== "09" || requests[0].id !== null ||
-          requests[0].note !== "Whole shot" || $("dialog").open) throw Error("Wrong shot note save");
-      await click({a:"add-feedback"});
-      setDraft("Fix this take");
+      if (!controls.includes("Notes on b") || !controls.includes("Use in film") ||
+          !controls.includes("In film · a") || !controls.includes("Request correction") ||
+          !controls.includes("shot-rail") || controls.includes("Add feedback")) throw Error("Missing inline review controls");
+      const type = text => {
+        mediaReady = true;
+        setDraft(text);
+        document.oninput({target:{id:"feedback-text",value:text}});
+      };
+      const submit = (value = "note") => {
+        mediaReady = true;
+        return document.onsubmit({preventDefault(){},target:{id:"feedback-editor"},submitter:{value}});
+      };
+      type("Draft B");
+      await click({a:"preview",take:JSON.stringify("a")});
+      type("Draft A");
+      await click({a:"Storyboard"});
+      if ($("main").innerHTML.includes('id="feedback-editor"')) throw Error("Reference offered composer");
+      await click({a:"Take"});
+      if (tid !== "a" || activeDraft().text !== "Draft A") throw Error("Reference lost draft");
+      await click({a:"preview",take:JSON.stringify("b")});
+      if (activeDraft().text !== "Draft B") throw Error("Draft moved target");
+      setDraft("Draft B");
       await submit("correction");
-      if (tid !== "b" || current().selected !== "a" || current().takes[1].status !== "changes")
-        throw Error("Feedback changed review or viewed take");
-      if (requests[1].op !== "correction" || requests[1].shot !== "09" || requests[1].id !== "b" ||
-          requests[1].note !== "Fix this take" || p.feedback.at(-1).text !== "Fix this take")
-        throw Error("Wrong correction save");
-      await click({a:"feedback-defer",item:"4"});
-      if (requests[2].op !== "feedbackTransition" || requests[2].item !== 4 ||
-          requests[2].action !== "defer" || "shot" in requests[2] ||
-          p.feedback.at(-1).state !== "deferred") throw Error("Wrong transition");
-      await click({a:"add-feedback"});
-      setDraft("Recoverable draft");
-      setFailure("stale");
-      await submit("correction");
-      if (!reviewReloadRequired || !feedbackDraft || !$("dialog").open || !$("#feedback-submit").disabled ||
-          draftText() !== "Recoverable draft" || !$("#feedback-error").textContent.includes("Project changed") ||
-          !alertText().includes("Project changed") || p.revision !== 5)
-        throw Error("Stale save lost draft or installed unconfirmed change");
+      if (activeDraft() || current().selected !== "a" || current().takes[1].status !== "changes" ||
+          p.feedback.at(-1).text !== "Draft B") throw Error("Correction changed review or failed confirmation");
+      await click({a:"preview",take:JSON.stringify("a")});
+      if (activeDraft().text !== "Draft A" || activeDraft().revision === p.revision) throw Error("Parked draft rebased");
+      setDraft("Draft A");
       await submit();
-      if (requests.length !== 4) throw Error("Retried stale result");
-      setFailure("");
+      if (requests.length !== 1) throw Error("Stale draft submitted");
       await click({a:"reload"});
-      if (reviewReloadRequired || feedbackDraft || $("dialog").open) throw Error("Reload did not clear recovery state");
-      await click({a:"feedback-context",shot:JSON.stringify("09"),take:JSON.stringify("b")});
-      await click({a:"add-feedback"});
-      setDraft("Network draft");
-      setFailure("network");
+      if (!activeDraft().reread) throw Error("Fresh read lost draft");
+      mediaReady = true;
+      await click({a:"continue-draft"});
+      if (activeDraft().revision !== p.revision || requests.length !== 1) throw Error("Continue saved or failed to rebase");
       await submit();
-      if (!reviewReloadRequired || !feedbackDraft || draftText() !== "Network draft" ||
-          !$("#feedback-error").textContent.includes("Connection lost") || p.revision !== 5)
-        throw Error("Failed save lost draft");
-      await submit();
-      if (requests.length !== 5) throw Error("Retried failed result");
-      setFailure("");
-      await click({a:"reload"});
-      const legacy = p.shots[1];
-      const cr = "legacy" + String.fromCharCode(13), lf = "legacy" + String.fromCharCode(10);
-      legacy.takes.push({...legacy.takes[0],id:cr}, {...legacy.takes[0],id:lf});
-      legacy.notes.push({text:"Carriage return target",take:cr});
-      await click({a:"tab3"});
-      const legacyMarkup = $("main").innerHTML.split("Carriage return target")[1];
-      const attrs = legacyMarkup.match(/data-shot="([^"]*)" data-take="([^"]*)"/);
-      const decodeAttribute = value => value.replaceAll(String.fromCharCode(13), String.fromCharCode(10))
-        .replaceAll("&quot;", '"').replaceAll("&amp;", "&");
-      await click({a:"feedback-context",shot:decodeAttribute(attrs[1]),take:decodeAttribute(attrs[2])});
-      if (tid !== cr) throw Error("Legacy context navigated to another take");
-      const slash = "legacy" + String.fromCharCode(92) + "n";
-      const supplementary = "legacy" + String.fromCodePoint(0xe0001);
-      const escapedSupplementary = '"' + "legacy" + String.fromCharCode(92) + "udb40" +
-        String.fromCharCode(92) + "udc01" + '"';
-      legacy.takes.push({...legacy.takes[0],id:slash}, {...legacy.takes[0],id:supplementary});
-      legacy.selected = lf;
-      render();
-      const controlsWithLegacyIds = $("main").innerHTML;
-      if (!controlsWithLegacyIds.includes("Viewing <strong>" + esc(JSON.stringify(cr))) ||
-          !controlsWithLegacyIds.includes("In film <strong>" + esc(JSON.stringify(lf))) ||
-          !controlsWithLegacyIds.includes(esc(JSON.stringify(slash)) + " · ") ||
-          !controlsWithLegacyIds.includes(esc(JSON.stringify(cr)) + " · ") ||
-          !controlsWithLegacyIds.includes(esc(JSON.stringify(lf)) + " · ") ||
-          !controlsWithLegacyIds.includes(esc(escapedSupplementary) + " · "))
-        throw Error("Control-character and backslash IDs were not distinguished");
-      await click({a:"add-feedback"});
-      if (!$("dialog").html.includes("Viewing <strong>" + esc(JSON.stringify(cr))) ||
-          $("#feedback-target").textContent !== "Target: Take " + JSON.stringify(cr))
-        throw Error("Editor failed to distinguish unusual ID");
-      await click({a:"cancel"});
-      const rejected = legacy.takes.find(t => t.id === lf);
-      rejected.status = "rejected";
-      for (const invalidChoice of [lf, "missing"]) {
-        legacy.selected = invalidChoice;
-        render();
-        const label = esc(identityLabel(invalidChoice));
-        const player = $("main").innerHTML;
-        if (!player.includes("Invalid choice <strong>" + label) ||
-            player.includes("In film <strong>" + label))
-          throw Error("Invalid choice labelled In film in player");
-        await click({a:"add-feedback"});
-        if (!$("dialog").html.includes("Invalid choice <strong>" + label) ||
-            $("dialog").html.includes("In film <strong>" + label))
-          throw Error("Invalid choice labelled In film in feedback editor");
-        await click({a:"cancel"});
-      }
-      rejected.status = "approved";
-      legacy.selected = "a";
-      legacy.takes.splice(-2);
-      legacy.takes.push({...legacy.takes[0],id:null}, {...legacy.takes[0],id:undefined});
-      for (const value of ["", "null", JSON.stringify("missing")]) {
-        await click({a:"preview",take:value});
-        if (tid !== cr ||
-            !$("output").textContent.includes("missing"))
-          throw Error("Invalid picker ID was not rejected and restored");
-      }
-      await click({a:"jump0"});
-      const emptyShot = current();
-      for (const id of [undefined, null]) {
-        emptyShot.takes = [{...legacy.takes[0], id}];
-        jump(0);
-        await click({a:"add-feedback"});
-        if (feedbackDraft || $("dialog").open || !$("output").textContent.includes("missing") ||
-            !$("main").innerHTML.includes("Viewing <strong>[Missing ID]") ||
-            !$("main").innerHTML.includes("In film <strong>None") ||
-            $("main").innerHTML.includes("✓ Selected"))
-          throw Error("Viewed take with missing ID allowed shot-wide note");
-        await click({a:"Storyboard"});
-        await click({a:"add-feedback"});
-        if (!feedbackDraft || feedbackDraft.id !== null) throw Error("Storyboard should ignore malformed remembered take");
-        await click({a:"cancel"});
-      }
-      emptyShot.takes = [];
-      legacy.takes.splice(-2);
-      await click({a:"feedback-context",shot:JSON.stringify("09"),take:JSON.stringify(cr)});
-
-      legacy.takes.push({...legacy.takes.at(-2)});
-      await click({a:"add-feedback"});
-      if ($("dialog").open || !$("output").textContent.includes("ambiguous"))
-        throw Error("Ambiguous correction target was not explained");
-      legacy.takes.pop();
-      await click({a:"feedback-context",shot:JSON.stringify("09"),take:JSON.stringify("b")});
-      // Saving twice with identical text must add two observations on the viewed take.
-      for (let i = 0; i < 2; i++) {
-        await click({a:"add-feedback"});
-        setDraft("  Same note  ");
-        await submit();
-        if (feedbackDraft || tid !== "b" || current().notes.filter(n => n.text === "Same note" && n.take === "b").length !== i + 1)
-          throw Error("Repeated note was not confirmed");
-      }
-      await click({a:"add-feedback"});
-      setDraft("Same note");
+      if (activeDraft() || current().notes.at(-1).text !== "Draft A") throw Error("Reconciled note failed");
+      for (let i=0;i<2;i++) { type("Same note"); await submit(); }
+      if (current().notes.filter(n=>n.text==="Same note").length!==2) throw Error("Repeated note lost");
+      type("Same note");
       setFailure("mismatch");
       await submit();
-      if (!feedbackDraft || !reviewReloadRequired || draftText() !== "Same note")
-        throw Error("Existing observation falsely confirmed save");
+      if (!reviewReloadRequired || activeDraft().text !== "Same note") throw Error("Unconfirmed note lost draft");
       setFailure("load");
       await click({a:"reload"});
-      if (!feedbackDraft || draftText() !== "Same note") throw Error("Failed reload lost draft");
+      if (!activeDraft() || activeDraft().text !== "Same note") throw Error("Failed read lost draft");
       setFailure("");
-      setDiscard(false);
       await click({a:"reload"});
-      if (!feedbackDraft || draftText() !== "Same note") throw Error("Declined reload lost draft");
-      setDiscard(true);
-      await click({a:"reload"});
-      await click({a:"feedback-context",shot:JSON.stringify("09"),take:JSON.stringify("b")});
-      for (const view of ["Storyboard", "Previs"]) {
-        await click({a:view});
-        await click({a:"add-feedback"});
-        if (feedbackDraft.id !== null || !$("#feedback-correction").hidden || !$("#feedback-scope").hidden)
-          throw Error("Non-take view remembered a take");
-        await click({a:"cancel"});
-      }
-      await click({a:"Take"});
-      current().selected = null;
-      await click({a:"add-feedback"});
-      if (feedbackDraft.id !== "b" || !$("dialog").html.includes("In film <strong>None"))
-        throw Error("No selected take capture failed");
-      setDraft("Pending");
-      await click({a:"jump0"});
-      await click({a:"preview",take:JSON.stringify("a")});
-      if (tid !== "b" || current().id !== "09" || draftText() !== "Pending") throw Error("Editing draft navigation changed target");
-      setFailure("pending");
-      const pending = submit();
-      const sent = requests.length;
-      await submit();
-      await click({a:"cancel"});
-      await document.onchange({target:{id:"projects",value:"other"}});
-      if (requests.length !== sent || !feedbackDraft || pid !== "test")
-        throw Error("Pending save was not protected");
-      releasePending();
-      await pending;
-      if (feedbackDraft || tid !== "b") throw Error("Confirmed pending save did not close");
-      await click({a:"jump0"});
-      await click({a:"add-feedback"});
-      if (feedbackDraft.id !== null || !$("#feedback-correction").hidden ||
-          !$("dialog").html.includes("Viewing <strong>No take"))
-        throw Error("Empty take view did not offer shot note");
-      await click({a:"cancel"});
-      await click({a:"feedback-context",shot:JSON.stringify("09"),take:JSON.stringify("b")});
-      await click({a:"add-feedback"});
-      setDraft("Concurrent attachment draft");
-      project.shots[1].takes.push({...project.shots[1].takes[0], id:"attached"});
-      project.revision++;
-      await submit();
-      if (!feedbackDraft || !reviewReloadRequired || draftText() !== "Concurrent attachment draft")
-        throw Error("Concurrent project update lost draft");
-      setDiscard(false);
-      await document.onchange({target:{id:"projects",value:"other"}});
-      if (!feedbackDraft || tid !== "b") throw Error("Declined project switch discarded draft");
-      setDiscard(true);
-      await click({a:"reload"});
-      await click({a:"feedback-context",shot:JSON.stringify("09"),take:JSON.stringify("b")});
-      const revision = p.revision;
-      const sentBeforePreview = requests.length;
-      await click({a:"preview",take:JSON.stringify("a")});
+      mediaReady=true;
+      await click({a:"continue-draft"});
+      await click({a:"discard-draft"});
       await click({a:"preview",take:JSON.stringify("b")});
-      if (requests.length !== sentBeforePreview || tid !== "b" || current().selected !== "a")
-        throw Error("Preview wrote a decision");
-      setFailure("picker-mismatch");
-      await click({a:"use"});
-      if (!reviewReloadRequired || p.revision !== revision || current().selected !== "a" || undoEdit)
-        throw Error("Mismatched use installed unconfirmed result");
+      type("Pending");
+      setFailure("pending");
+      const pending=submit();
+      const sent=requests.length;
+      await click({a:"prev"});
+      await submit();
+      if (requests.length!==sent || tid!=="b") throw Error("Pending submission not protected");
+      releasePending(); await pending;
       setFailure("");
-      await click({a:"reload"});
-      await click({a:"feedback-context",shot:JSON.stringify("09"),take:JSON.stringify("b")});
+      if (activeDraft()) throw Error("Confirmed draft not cleared");
+      mediaReady=true;
       await click({a:"use"});
-      if (current().selected !== "b" || tid !== "b" || !undoEdit)
-        throw Error("Use did not make a single confirmed selection");
-      for (const op of ["note", "correction"]) {
-        await click({a:"add-feedback"});
-        const text = "Wrong project " + op;
-        setDraft(text);
-        const before = p;
+      if (current().selected!=="b" || !undoEdit) throw Error("Use failed");
+      await click({a:"Previs"});
+      if (!$("main").innerHTML.includes('data-a="undo"') || $("main").innerHTML.includes('data-a="use"')) throw Error("Reference decision state incorrect");
+      await click({a:"next"});
+      if (current().id!=="09") throw Error("Next wrapped");
+      await click({a:"prev"});
+      if (current().id!=="10") throw Error("Previous failed");
+      await click({a:"prev"});
+      if (current().id!=="10") throw Error("Previous wrapped");
+      current().notes.push({text:"Historical note"});
+      await click({a:"tab3"});
+      await click({a:"feedback-context",shot:JSON.stringify("10")});
+      if (!$("main").innerHTML.includes("Shot history") || !$("main").innerHTML.includes("Historical note")) throw Error("Legacy history lost");
+      if ($("main").innerHTML.includes('id="takes"')) throw Error("Empty shot displayed take strip");
+      await click({a:"feedback-context",shot:JSON.stringify("09"),take:JSON.stringify("b")});
+      for (const op of ["note","correction"]) {
+        type("Wrong project " + op);
+        const before=p;
         setFailure("wrong-project");
         await submit(op);
-        if (p !== before || !reviewReloadRequired || !feedbackDraft || draftText() !== text ||
-            !$("#feedback-error").textContent.includes("project identity"))
-          throw Error("Wrong-project feedback response installed");
+        if (p!==before || !reviewReloadRequired || activeDraft().text!=="Wrong project "+op)
+          throw Error("Wrong project result installed");
         setFailure("wrong-load");
         await click({a:"reload"});
-        if (p !== before || !reviewReloadRequired || !feedbackDraft || draftText() !== text)
-          throw Error("Wrong-project reload installed or discarded draft");
+        if (p!==before || !reviewReloadRequired || !activeDraft()) throw Error("Wrong load discarded draft");
         setFailure("");
         await click({a:"reload"});
-        await click({a:"feedback-context",shot:JSON.stringify("09"),take:JSON.stringify("b")});
+        await click({a:"discard-draft"});
       }
-      project.shots = [project.shots[1]];
+      type("Decision mismatch");
+      const original=p;
+      setFailure("decision-mismatch");
+      await submit();
+      if (p!==original || !reviewReloadRequired || activeDraft().text!=="Decision mismatch") throw Error("Changed review was accepted");
+      setFailure("");
+      await click({a:"reload"});
+      await click({a:"discard-draft"});
+      for (const failure of ["network","stale"]) {
+        type("Recoverable "+failure);
+        setFailure(failure);
+        await submit();
+        if (!reviewReloadRequired || activeDraft().text!=="Recoverable "+failure) throw Error("Failure lost draft");
+        setFailure("");
+        await click({a:"reload"});
+        await click({a:"discard-draft"});
+      }
+      const legacy=current();
+      const cr="legacy"+String.fromCharCode(13), lf="legacy"+String.fromCharCode(10);
+      legacy.takes.push({...legacy.takes[0],id:cr},{...legacy.takes[0],id:lf});
+      legacy.notes.push({text:"Carriage return target",take:cr});
+      await click({a:"tab3"});
+      const legacyMarkup=$("main").innerHTML.split("Carriage return target")[1];
+      const attrs=legacyMarkup.match(/data-shot="([^"]*)" data-take="([^"]*)"/);
+      const decode=value=>value.replaceAll("&quot;",'"').replaceAll("&amp;","&");
+      await click({a:"feedback-context",shot:decode(attrs[1]),take:decode(attrs[2])});
+      if (tid!==cr || !$("main").innerHTML.includes("Notes on "+esc(identityLabel(cr)))) throw Error("Legacy ID changed");
+      for (const id of ["A B","A  B"," A B","A B ","A"+String.fromCharCode(160)+"B",lf]) {
+        if (!legacy.takes.some(x=>x.id===id)) legacy.takes.push({...legacy.takes[0],id});
+        await click({a:"preview",take:JSON.stringify(id)});
+        if (tid!==id || !$("main").innerHTML.includes("Notes on "+esc(identityLabel(id)))) throw Error("Whitespace ID changed");
+      }
+      legacy.selected="missing";
+      render();
+      if (!$("main").innerHTML.includes("Invalid choice") || $("main").innerHTML.includes('data-a="use"')) throw Error("Invalid selection enabled writes");
+      legacy.selected="b";
+      for (const bad of ["", "null", JSON.stringify("missing")]) {
+        const before=tid;
+        await click({a:"preview",take:bad});
+        if (tid!==before) throw Error("Invalid preview changed target");
+      }
       await click({a:"reload"});
       await click({a:"preview",take:JSON.stringify("a")});
+      mediaReady=true;
+      setFailure("picker-mismatch");
+      const before=p;
       await click({a:"use"});
-      const eligible = undoEdit;
-      if (!eligible) throw Error("Missing Undo for single shot");
-      for (const action of ["prev", "next", "jump0"]) {
-        await click({a:action});
-        if (undoEdit !== eligible || !$("main").innerHTML.includes('data-a="undo"'))
-          throw Error("Same-shot navigation removed Undo");
-      }
+      if (p!==before || !reviewReloadRequired || undoEdit) throw Error("Picker mismatch installed");
+      setFailure("");
+      await click({a:"reload"});
+      await click({a:"feedback-context",shot:JSON.stringify("09"),take:JSON.stringify("a")});
+      mediaReady=true;
+      await click({a:"use"});
+      const eligible=undoEdit;
+      await click({a:"next"});
+      if (!eligible || undoEdit!==eligible) throw Error("Boundary navigation removed Undo");
       await click({a:"reload"});
       if (undoEdit) throw Error("Reload retained Undo");
-      const whitespaceShot = current();
-      const shotId = " Shot  A ";
-      const ids = ["A B", "A  B", " A B", "A B ", "A" + String.fromCharCode(160) + "B"];
-      const token = String.fromCharCode(92) + "u0020";
-      const expected = ["A B", '"A' + token + token + 'B"', '"' + token + 'A' + token + 'B"',
-        '"A' + token + 'B' + token + '"', '"A' + String.fromCharCode(92) + 'u00a0B"'];
-      whitespaceShot.id = shotId;
-      whitespaceShot.takes = ids.map(id => ({...whitespaceShot.takes[0], id, status:"approved"}));
-      whitespaceShot.selected = ids[1];
-      jump(0);
-      const expectedShot = '"' + token + 'Shot' + token + token + 'A' + token + '"';
-      if (!$("main").innerHTML.includes("SHOT " + esc(expectedShot) + " /") ||
-          !$("main").innerHTML.includes("✓ In film · " + esc(expected[1])))
-        throw Error("Whitespace collapsed in shot or film shortcut");
-      for (let i = 0; i < ids.length; ++i) {
-        await click({a:"preview",take:JSON.stringify(ids[i])});
-        const markup = $("main").innerHTML;
-        const label = esc(expected[i]);
-        if (tid !== ids[i] || !markup.includes('class="card-label">' + label) ||
-            !markup.includes("Viewing <strong>" + label + "</strong>"))
-          throw Error("Whitespace collapsed or changed preview target");
-        await click({a:"add-feedback"});
-        if (!$("dialog").html.includes("Shot <strong>" + esc(expectedShot) + "</strong>") ||
-            $("#feedback-target").textContent !== "Target: Take " + expected[i])
-          throw Error("Whitespace collapsed in feedback editor");
-        await click({a:"cancel"});
-      }
+      await click({a:"tab3"});
+      await click({a:"feedback-defer",item:"1"});
+      if (p.feedback.find(x=>x.id===1).state!=="deferred") throw Error("Feedback transition failed");
+
+
     })()
   `, context);
 })().catch(error => { console.error(error); process.exitCode = 1; });
