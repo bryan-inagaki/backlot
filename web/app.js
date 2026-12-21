@@ -316,7 +316,8 @@ async function load(id) {
   }
 }
 function jump(n) {
-  clearUndo(); moreOpen = false;
+  if (n !== index) clearUndo();
+  moreOpen = false;
   index = n;
   tid = chosen(current() || { takes: [] })?.id;
   mode = "Take";
@@ -390,7 +391,7 @@ function shots() {
     return `<button class="take-card" data-a="preview" data-take="${esc(JSON.stringify(x.id))}" aria-label="${esc(identityLabel(x.id))} · ${esc(x.status)}${selected === x ? " · In film" : ""}" aria-pressed="${valid && mode === "Take" && tid === x.id ? "true" : "false"}" ${valid ? "" : "disabled"}>${x.poster ? '<img alt="" src="' + esc(x.poster) + '">' : '<div class="no-poster">No poster</div>'}
       <div class="card-label">${esc(identityLabel(x.id))}${selected === x ? '<span class="film-badge">✓ In film</span>' : x.status === "rejected" || x.status === "changes" ? '<span class="preview-badge">' + (x.status === "changes" ? 'Needs work' : 'Rejected') + '</span>' : ""}</div></button>`;
   }).join("");
-  return `<div class="row spread shot-heading"><div><small>SHOT ${esc(s.id)} / ${duration(s.frames)}</small><h2>${esc(s.title)}</h2></div>
+  return `<div class="row spread shot-heading"><div><small>SHOT ${esc(identityLabel(s.id))} / ${duration(s.frames)}</small><h2>${esc(s.title)}</h2></div>
   <button class="film-shortcut" data-a="chosen" ${selected ? "" : "disabled"}>${selected ? "✓ In film · " + esc(identityLabel(selected.id)) : invalid ? "Invalid choice" : "No take in film"}</button></div>
   ${invalid ? '<p role="alert">Invalid choice. Repair the stored selection before making take decisions.</p>' : ""}
   ${s.takes.some(x => !validTake(s,x.id)) ? '<p role="alert">Some take IDs are missing or ambiguous.</p>' : ""}
@@ -419,7 +420,7 @@ function shots() {
  <div class="tiles">${p.shots
    .map((x, i) => {
      const src = chosen(x)?.poster || x.storyboard;
-     return `<button data-a="jump${i}" class="tile ${index === i ? "on" : ""}"><div>${src ? '<img src="' + src + '" alt="">' : ""}<em>${esc(x.id)}</em>${selectedTake(x) ? "<span>✓</span>" : ""}</div>${esc(x.title)}</button>`;
+     return `<button data-a="jump${i}" class="tile ${index === i ? "on" : ""}"><div>${src ? '<img src="' + src + '" alt="">' : ""}<em>${esc(identityLabel(x.id))}</em>${selectedTake(x) ? "<span>✓</span>" : ""}</div>${esc(x.title)}</button>`;
    })
    .join("")}</div>`;
 }
@@ -450,7 +451,7 @@ function feedbackGroups(shot, compact = false) {
       const blocked = item.kind === "flag" && item.state === "resolved" && work.some(x =>
         x.kind === "flag" && x.state !== "resolved" && x.shot === item.shot && x.take === item.take);
       const actions = {open: ["defer", "resolve"], deferred: ["resolve", "reopen"], resolved: blocked ? [] : ["reopen"]};
-      return '<article class="feedback-item"><small>Shot ' + esc(item.shot) +
+      return '<article class="feedback-item"><small>Shot ' + esc(identityLabel(item.shot)) +
         (item.take == null ? "" : " · Take " + esc(identityLabel(item.take))) +
         (item.state ? " · " + (item.kind === "flag" ? "Flag" : "Correction") + " · " + esc(item.state) : "") + '</small><p>' + esc(item.text) + '</p><div class="row">' +
         (available ? '<button data-a="feedback-context"' + attrs + '>Open in Shots</button>' : '<small>Context unavailable</small>') +
@@ -464,9 +465,9 @@ function feedback() {
 }
 function identityLabel(id) {
   if (typeof id !== "string" || !id.trim()) return "[Missing ID]";
-  const unusual = /[\p{Cc}\p{Cf}\u2028\u2029"\\]/u;
+  const unusual = /^\s|\s$| {2,}|[\p{Cc}\p{Cf}\u2028\u2029"\\]|[^\S ]/u;
   if (!unusual.test(id)) return id;
-  return JSON.stringify(id).replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, char =>
+  return JSON.stringify(id).replace(/[\p{Cc}\p{Cf}\p{Z}]/gu, char =>
     char.split("").map(unit => "\\u" + unit.charCodeAt(0).toString(16).padStart(4, "0")).join(""));
 }
 function filmIdentity(s) {

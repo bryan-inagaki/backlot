@@ -724,6 +724,46 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
         await click({a:"reload"});
         await click({a:"feedback-context",shot:JSON.stringify("09"),take:JSON.stringify("b")});
       }
+      project.shots = [project.shots[1]];
+      await click({a:"reload"});
+      await click({a:"preview",take:JSON.stringify("a")});
+      await click({a:"use"});
+      const eligible = undoEdit;
+      if (!eligible) throw Error("Missing Undo for single shot");
+      for (const action of ["prev", "next", "jump0"]) {
+        await click({a:action});
+        if (undoEdit !== eligible || !$("main").innerHTML.includes('data-a="undo"'))
+          throw Error("Same-shot navigation removed Undo");
+      }
+      await click({a:"reload"});
+      if (undoEdit) throw Error("Reload retained Undo");
+      const whitespaceShot = current();
+      const shotId = " Shot  A ";
+      const ids = ["A B", "A  B", " A B", "A B ", "A" + String.fromCharCode(160) + "B"];
+      const token = String.fromCharCode(92) + "u0020";
+      const expected = ["A B", '"A' + token + token + 'B"', '"' + token + 'A' + token + 'B"',
+        '"A' + token + 'B' + token + '"', '"A' + String.fromCharCode(92) + 'u00a0B"'];
+      whitespaceShot.id = shotId;
+      whitespaceShot.takes = ids.map(id => ({...whitespaceShot.takes[0], id, status:"approved"}));
+      whitespaceShot.selected = ids[1];
+      jump(0);
+      const expectedShot = '"' + token + 'Shot' + token + token + 'A' + token + '"';
+      if (!$("main").innerHTML.includes("SHOT " + esc(expectedShot) + " /") ||
+          !$("main").innerHTML.includes("✓ In film · " + esc(expected[1])))
+        throw Error("Whitespace collapsed in shot or film shortcut");
+      for (let i = 0; i < ids.length; ++i) {
+        await click({a:"preview",take:JSON.stringify(ids[i])});
+        const markup = $("main").innerHTML;
+        const label = esc(expected[i]);
+        if (tid !== ids[i] || !markup.includes('class="card-label">' + label) ||
+            !markup.includes("Viewing <strong>" + label + "</strong>"))
+          throw Error("Whitespace collapsed or changed preview target");
+        await click({a:"add-feedback"});
+        if (!$("dialog").html.includes("Shot <strong>" + esc(expectedShot) + "</strong>") ||
+            $("#feedback-target").textContent !== "Target: Take " + expected[i])
+          throw Error("Whitespace collapsed in feedback editor");
+        await click({a:"cancel"});
+      }
     })()
   `, context);
 })().catch(error => { console.error(error); process.exitCode = 1; });
