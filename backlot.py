@@ -242,15 +242,22 @@ def reviewed_through(p, activity):
 
 
 def review_snapshot(pid, p):
+    error = "Invalid project record. Restore a valid project backup before continuing."
     require(isinstance(p, dict) and isinstance(p.get("title"), str)
-            and isinstance(p.get("shots"), list),
-            "Invalid project record. Restore a valid project backup before continuing.")
+            and isinstance(p.get("shots"), list), error)
+    for s in p["shots"]:
+        require(isinstance(s, dict) and isinstance(s.get("id"), str)
+                and bool(s["id"].strip()) and isinstance(s.get("takes"), list)
+                and isinstance(s.get("notes", []), list), error)
+        for take in s["takes"]:
+            require(isinstance(take, dict) and isinstance(take.get("id"), str)
+                    and bool(take["id"].strip()) and take.get("status") in STATES, error)
     try:
         brief_record(p)
         activity = activity_record(p)
         through = reviewed_through(p, activity)
     except (KeyError, TypeError, AttributeError):
-        raise ValueError("Invalid project record. Restore a valid project backup before continuing.") from None
+        raise ValueError(error) from None
     cursor = through if through is not None else 0
     outstanding = sorted(feedback_record(p), key=lambda item: item["createdRevision"])
     return dict(project=pid, revision=current_revision(p), reviewedThrough=through,

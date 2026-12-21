@@ -906,6 +906,31 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
         self.assertEqual(manifest.read_bytes(), before)
         self.assertEqual(confirm(5).returncode, 0)
 
+    def test_review_rejects_invalid_shot_and_take_structure(self):
+        project = b.load("test")
+        manifest = b.folder("test") / "project.json"
+        s = b.shot("01", "Corner", 24, "Pan")
+        for shots in ([None], [{}], [dict(s, id=None)], [dict(s, takes=None)],
+                      [dict(s, notes=None)], [dict(s, takes=[None])],
+                      [dict(s, takes=[{}])], [dict(s, takes=[dict(id="v1", status="bad")])]):
+            with self.subTest(shots=shots):
+                b.store("test", dict(project, shots=shots))
+                before = manifest.read_bytes()
+                for args in (("show", "test"), ("confirm", "test", "--through", "0")):
+                    result = self.cli("review", *args)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(b"Restore a valid project backup", result.stderr)
+                    self.assertEqual(manifest.read_bytes(), before)
+        # Legacy boolean frames, opaque notes, duplicate take IDs without
+        # tracked feedback, and missing original media remain reviewable.
+        legacy = dict(s, frames=True, notes=[None, {"text": "Old note", "take": "missing"}],
+                      takes=[dict(id="v1", status="approved", path="/missing/old.mp4"),
+                             dict(id="v1", status="unreviewed")])
+        b.store("test", dict(project, shots=[legacy]))
+        self.assertEqual(self.cli("review", "show", "test").returncode, 0)
+        self.assertEqual(self.cli("review", "confirm", "test", "--through", "0").returncode, 0)
+        self.assertEqual(b.load("test")["shots"], [legacy])
+
     def test_competing_review_checkpoints_and_save(self):
         self.assertEqual(self.update(0, {"intent": "First"}).returncode, 0)
         script = ("import backlot as b; from pathlib import Path; import sys; "
