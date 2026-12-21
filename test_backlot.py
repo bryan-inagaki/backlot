@@ -460,6 +460,10 @@ const context = vm.createContext({document, window:{}, project, AbortController,
       kind:"correction",text:data.note,shot:data.shot,take:data.id,state:"open"});
     else if (data.op === "feedbackTransition") {
       project.feedback.find(x => x.id === data.item).state = {defer:"deferred",resolve:"resolved"}[data.action];
+    } else if (data.op === "use") {
+      const t = shot.takes.find(t => t.id === data.id);
+      t.status = "approved";
+      if (failure !== "picker-mismatch") shot.selected = t.id;
     } else throw Error("Unexpected request");
     return {ok:true, json:async () => structuredClone(project)};
   },
@@ -479,7 +483,7 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
       if (tab !== 0 || current().id !== "09" || tid !== "b") throw Error("Wrong context");
       const controls = $("main").innerHTML;
       if (!controls.includes("Add feedback") || !controls.includes("Viewing <strong>b") ||
-          !controls.includes("Selected <strong>a") || controls.includes("Request correction")) throw Error("Missing capture controls");
+          !controls.includes("In film <strong>a") || controls.includes("Request correction")) throw Error("Missing capture controls");
       const submit = (value = "note") => document.onsubmit({preventDefault(){}, target:{id:"feedback-editor"}, submitter:{value}});
       await click({a:"add-feedback"});
       setDraft("Whole shot");
@@ -550,7 +554,7 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
       render();
       const controlsWithLegacyIds = $("main").innerHTML;
       if (!controlsWithLegacyIds.includes("Viewing <strong>" + esc(JSON.stringify(cr))) ||
-          !controlsWithLegacyIds.includes("Selected <strong>" + esc(JSON.stringify(lf))) ||
+          !controlsWithLegacyIds.includes("In film <strong>" + esc(JSON.stringify(lf))) ||
           !controlsWithLegacyIds.includes(esc(JSON.stringify(slash)) + " · ") ||
           !controlsWithLegacyIds.includes(esc(JSON.stringify(cr)) + " · ") ||
           !controlsWithLegacyIds.includes(esc(JSON.stringify(lf)) + " · ") ||
@@ -565,9 +569,8 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
       legacy.takes.splice(-2);
       legacy.takes.push({...legacy.takes[0],id:null}, {...legacy.takes[0],id:undefined});
       for (const value of ["", "null", JSON.stringify("missing")]) {
-        const picker = {id:"takes",value};
-        document.onchange({target:picker});
-        if (tid !== cr || picker.value !== JSON.stringify(cr) ||
+        await click({a:"preview",take:value});
+        if (tid !== cr ||
             !$("output").textContent.includes("missing"))
           throw Error("Invalid picker ID was not rejected and restored");
       }
@@ -579,7 +582,7 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
         await click({a:"add-feedback"});
         if (feedbackDraft || $("dialog").open || !$("output").textContent.includes("missing") ||
             !$("main").innerHTML.includes("Viewing <strong>[Missing ID]") ||
-            !$("main").innerHTML.includes("Selected <strong>None") ||
+            !$("main").innerHTML.includes("In film <strong>None") ||
             $("main").innerHTML.includes("✓ Selected"))
           throw Error("Viewed take with missing ID allowed shot-wide note");
         await click({a:"Storyboard"});
@@ -631,11 +634,11 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
       await click({a:"Take"});
       current().selected = null;
       await click({a:"add-feedback"});
-      if (feedbackDraft.id !== "b" || !$("dialog").html.includes("Selected <strong>None"))
+      if (feedbackDraft.id !== "b" || !$("dialog").html.includes("In film <strong>None"))
         throw Error("No selected take capture failed");
       setDraft("Pending");
       await click({a:"jump0"});
-      document.onchange({target:{id:"takes",value:JSON.stringify("a")}});
+      await click({a:"preview",take:JSON.stringify("a")});
       if (tid !== "b" || current().id !== "09" || draftText() !== "Pending") throw Error("Editing draft navigation changed target");
       setFailure("pending");
       const pending = submit();
@@ -665,6 +668,25 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
       setDiscard(false);
       await document.onchange({target:{id:"projects",value:"other"}});
       if (!feedbackDraft || tid !== "b") throw Error("Declined project switch discarded draft");
+      setDiscard(true);
+      await click({a:"reload"});
+      await click({a:"feedback-context",shot:JSON.stringify("09"),take:JSON.stringify("b")});
+      const revision = p.revision;
+      const sentBeforePreview = requests.length;
+      await click({a:"preview",take:JSON.stringify("a")});
+      await click({a:"preview",take:JSON.stringify("b")});
+      if (requests.length !== sentBeforePreview || tid !== "b" || current().selected !== "a")
+        throw Error("Preview wrote a decision");
+      setFailure("picker-mismatch");
+      await click({a:"use"});
+      if (!reviewReloadRequired || p.revision !== revision || current().selected !== "a" || undoEdit)
+        throw Error("Mismatched use installed unconfirmed result");
+      setFailure("");
+      await click({a:"reload"});
+      await click({a:"feedback-context",shot:JSON.stringify("09"),take:JSON.stringify("b")});
+      await click({a:"use"});
+      if (current().selected !== "b" || tid !== "b" || !undoEdit)
+        throw Error("Use did not make a single confirmed selection");
     })()
   `, context);
 })().catch(error => { console.error(error); process.exitCode = 1; });
@@ -673,6 +695,72 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
                                 input=json.dumps(b.public("test", p)[0]).encode(),
                                 capture_output=True, timeout=5)
         self.assertEqual(result.returncode, 0, result.stderr.decode())
+
+    def test_take_picker_decisions(self):
+        p = b.load("test")
+        s = b.shot("09", "Corner", 24, "")
+        s.update(selected="a", takes=[dict(id="a", status="approved"),
+                                     dict(id="b", status="changes"),
+                                     dict(id="c", status="rejected")])
+        p["shots"] = [s]
+        b.store("test", p)
+
+        def save(op, take, **fields):
+            data = dict(project="test", revision=b.load("test")["revision"],
+                        op=op, shot="09", id=take)
+            data.update(fields)
+            b.mutate("test", lambda latest: b.change(latest, data))
+            return b.load("test")
+
+        def check(op, take, selected, status):
+            p = save(op, take)
+            self.assertEqual(p["shots"][0]["selected"], selected)
+            self.assertEqual(b.target(p["shots"][0]["takes"], take)["status"], status)
+            result = self.cli("changes", "test", "--since", str(p["revision"] - 1))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            entry, = json.loads(result.stdout)["entries"]
+            self.assertEqual((entry["op"], entry["shot"], entry["take"], entry["selected"], entry["status"]),
+                             (op, "09", take, selected, status))
+            return p
+
+        check("use", "b", "b", "approved")
+        check("undo", "b", "a", "changes")
+        check("use", "c", "c", "approved")
+        check("remove", "c", None, "approved")
+        check("undo", "c", "c", "approved")
+        check("reject", "c", None, "rejected")
+        check("undo", "c", "c", "approved")
+        check("reject", "c", None, "rejected")
+        check("restore", "c", None, "unreviewed")
+        last = check("undo", "c", None, "rejected")
+        for op, take, fields in [
+            ("undo", "c", {}), ("use", "missing", {}), ("use", "a", {"selected": "c"}),
+            ("use", "a", {"revision": last["revision"] - 1}), ("remove", "a", {}),
+            ("restore", "a", {}), ("reject", "c", {}),
+        ]:
+            with self.assertRaises(ValueError):
+                save(op, take, **fields)
+            self.assertEqual(b.load("test"), last)
+        selected = check("use", "a", "a", "approved")
+        with self.assertRaises(ValueError):
+            save("undo", "b")
+        self.assertEqual(b.load("test"), selected)
+        save("review", "b", status="approved")
+        with self.assertRaises(ValueError):
+            save("undo", "a")
+        bad = b.load("test")
+        bad["shots"][0]["selected"] = "missing"
+        b.store("test", bad)
+        for op in ("use", "remove", "reject", "restore", "undo", "select"):
+            with self.assertRaises(ValueError):
+                save(op, "b")
+            self.assertEqual(b.load("test"), bad)
+        # Entries cannot swap statuses or reverse an unrelated take.
+        for field, value in (("take", "b"), ("selected", "a"), ("reversedRevision", 1)):
+            malformed = json.loads(json.dumps(last))
+            malformed["activity"]["entries"][-1][field] = value
+            with self.assertRaises(ValueError):
+                b.activity_record(malformed)
 
     def test_feedback_lifecycle(self):
         p = b.load("test")

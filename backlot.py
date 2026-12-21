@@ -104,7 +104,7 @@ FLAG_TEXT = "Needs work"
 
 
 def target(items, uid):
-    matches = [item for item in items if item["id"] == uid]
+    matches = [item for item in items if item.get("id") == uid]
     require(len(matches) == 1 and isinstance(uid, str) and bool(uid.strip()),
             "Missing or ambiguous feedback target.")
     return matches[0]
@@ -147,6 +147,9 @@ def unresolved_flag(p, shot, take):
     return any(item["kind"] == "flag" and item["state"] != "resolved"
                and item["shot"] == shot and item["take"] == take
                for item in feedback_record(p))
+
+
+PICKER_OPS = ("use", "remove", "reject", "restore")
 
 
 def activity_record(p):
@@ -192,6 +195,10 @@ def activity_record(p):
         "briefPatch": {"fields": lambda v: v == ["continuity"] or (brief_fields(v) and bool(v))},
         "briefReview": {"action": lambda v: v in ("submit", "request-changes", "approve")},
     }
+    picker_schema = {"shot": identifier, "take": identifier, "previousStatus": status,
+                     "status": status, "previousSelected": optional_id, "selected": optional_id}
+    schemas.update({op: picker_schema for op in PICKER_OPS})
+    schemas["undo"] = dict(picker_schema, reversedRevision=item_id)
     for expected, entry in enumerate(entries, baseline + 1):
         require(isinstance(entry, dict) and type(entry.get("revision")) is int
                 and entry["revision"] == expected and text(entry.get("op"))
@@ -216,6 +223,29 @@ def activity_record(p):
                         and creation.get("item") == entry["item"]
                         and creation["shot"] == entry["shot"]
                         and creation["take"] == entry["take"], error)
+        if entry["op"] in (*PICKER_OPS, "undo"):
+            op = entry["op"]
+            before, after = entry["previousStatus"], entry["status"]
+            old, new, take = entry["previousSelected"], entry["selected"], entry["take"]
+            require((old != take or before == "approved") and
+                    (new != take or after == "approved"), error)
+            if op == "use":
+                require(old != take and new == take and after == "approved", error)
+            elif op == "remove":
+                require(old == take and new is None and before == after == "approved", error)
+            elif op == "reject":
+                require(before != "rejected" and after == "rejected" and
+                        new == (None if old == take else old), error)
+            elif op == "restore":
+                require(before == "rejected" and after == "unreviewed" and old == new, error)
+            else:
+                require(expected > baseline + 1 and entry["reversedRevision"] == expected - 1, error)
+                prior = entries[expected - baseline - 2]
+                require(prior["op"] in PICKER_OPS and
+                        all(entry[k] == prior[v] for k, v in (
+                            ("shot", "shot"), ("take", "take"),
+                            ("status", "previousStatus"), ("previousStatus", "status"),
+                            ("selected", "previousSelected"), ("previousSelected", "selected"))), error)
         if entry["op"] == "plan":
             require(("frames" in entry["fields"]) == (entry["previousFrames"] != entry["frames"]), error)
         elif entry["op"] == "review" and entry["clearedSelection"] is not None:
@@ -477,6 +507,56 @@ def shot(uid, title, frames, direction):
     )
 
 
+def valid_choice(s):
+    selected = s.get("selected")
+    if selected is not None:
+        matches = [take for take in s["takes"] if take.get("id") == selected]
+        require(isinstance(selected, str) and bool(selected.strip()) and len(matches) == 1
+                and matches[0].get("status") == "approved",
+                "Invalid choice. Repair the stored selection before making take decisions.")
+    return selected
+
+
+def picker_change(p, data):
+    op = data["op"]
+    require(set(data) == {"project", "revision", "op", "shot", "id"}, "Invalid take action payload.")
+    s = target(p["shots"], data["shot"])
+    take = target(s["takes"], data["id"])
+    old = valid_choice(s)
+    before = take["status"]
+    new, after = old, before
+    event = dict(op=op, shot=s["id"], take=take["id"], previousSelected=old,
+                 previousStatus=before)
+    if op == "use":
+        require(old != take["id"], "Take is already in film.")
+        new, after = take["id"], "approved"
+    elif op == "remove":
+        require(old == take["id"], "Take is not in film.")
+        new = None
+    elif op == "reject":
+        require(before != "rejected", "Take is already rejected.")
+        new, after = (None if old == take["id"] else old), "rejected"
+    elif op == "restore":
+        require(before == "rejected", "Take is not rejected.")
+        after = "unreviewed"
+    else:
+        entries = activity_record(p)["entries"]
+        require(entries and entries[-1]["op"] in PICKER_OPS, "No eligible edit to undo.")
+        prior = entries[-1]
+        require(prior["shot"] == s["id"] and prior["take"] == take["id"] and
+                prior["status"] == before and prior["selected"] == old,
+                "Undo target or state changed. Reread the project.")
+        new, after = prior["previousSelected"], prior["previousStatus"]
+        event["reversedRevision"] = prior["revision"]
+        if new is not None:
+            restored = target(s["takes"], new)
+            require((after if restored is take else restored["status"]) == "approved",
+                    "Undo would restore an invalid choice.")
+    require(before in STATES, "Invalid take status.")
+    s["selected"], take["status"] = new, after
+    return dict(event, selected=new, status=after)
+
+
 def change(p, data):
     expect_revision(p, data.get("revision"))
     feedback_record(p)
@@ -492,7 +572,9 @@ def change(p, data):
         return review_brief(p, data["action"], data["revision"])
     event = dict(op=op)
     shots = p["shots"]
-    if op == "feedbackTransition":
+    if op in (*PICKER_OPS, "undo"):
+        event = picker_change(p, data)
+    elif op == "feedbackTransition":
         require(set(data) == {"project", "revision", "op", "item", "action"}
                 and type(data["item"]) is int, "Invalid feedback action.")
         item = next((x for x in feedback_record(p) if x["id"] == data["item"]), None)
@@ -579,12 +661,14 @@ def change(p, data):
                 s["notes"].append(dict(text=note, take=take))
                 event.update(note=note, take=take)
         elif op == "review":
-            take = pick(s["takes"], data["id"])
+            s = target(shots, data["shot"])
+            valid_choice(s)
+            take = target(s["takes"], data["id"])
             require(data["status"] in STATES, "Unknown review state.")
             event.update(take=take["id"], previousStatus=take["status"],
                          status=data["status"], clearedSelection=None)
             take["status"] = data["status"]
-            if take["status"] != "approved" and s["selected"] == take["id"]:
+            if take["status"] != "approved" and s.get("selected") == take["id"]:
                 event["clearedSelection"] = s["selected"]
                 s["selected"] = None
             if data["status"] == "changes":
@@ -594,11 +678,13 @@ def change(p, data):
                     item = new_feedback(p, "flag", FLAG_TEXT, s["id"], take["id"])
                     event.update(item=item["id"], state="open")
         elif op == "select":
-            take = pick(s["takes"], data["id"])
+            s = target(shots, data["shot"])
+            valid_choice(s)
+            take = target(s["takes"], data["id"])
             require(
                 take["status"] == "approved", "Approve this take before selecting it."
             )
-            event.update(previous=s["selected"], selected=take["id"])
+            event.update(previous=s.get("selected"), selected=take["id"])
             s["selected"] = take["id"]
         else:
             raise ValueError("Unknown action.")
@@ -927,6 +1013,7 @@ def public(pid, p):
         for item in questions
     ]
     record["openQuestionsReadOnly"] = any(not isinstance(item, str) for item in questions)
+    record["project"] = pid
     record["revision"] = brief["revision"]
     record["briefReview"] = brief["briefReview"]
     record["reviewWarning"] = brief["reviewWarning"]
