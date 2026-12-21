@@ -12,6 +12,11 @@ let p,
   tab = 0,
   mode = "Take",
   tid,
+  expanded = false,
+  preset = "Mix",
+  sourcePreferences = new Map(),
+  preferenceStorageFailed = false,
+  unavailableShot,
   film,
   mix,
   timer,
@@ -131,7 +136,7 @@ function validateProject(project, expectedId) {
 }
 function installProject(project, newProject) {
   validateProject(project, newProject ?? pid);
-  const previous = { p, pid, index, tab, mode, tid, film, mix, questionIndex, reviewReloadRequired };
+  const previous = { p, pid, index, tab, mode, tid, film, mix, questionIndex, reviewReloadRequired, expanded, preset, unavailableShot, sourcePreferences, preferenceStorageFailed };
   try {
     p = project;
     questionIndex = 0;
@@ -142,20 +147,21 @@ function installProject(project, newProject) {
       film = p.selectedExport || p.exports[0]?.id;
       mix = p.audio.selectedMix || "";
       tid = undefined;
-      jump(pid === "summit-point" && p.shots.length >= 15 ? 14 : 0);
+      index = 0; expanded = false; preset = "Mix"; unavailableShot = undefined;
+      readPreferences(); render();
     } else {
-      const previousShot = previous.p.shots[previous.index]?.id;
-      const nextIndex = p.shots.findIndex(s => s.id === previousShot);
+      const previousShot = unavailableShot ?? previous.p.shots[previous.index]?.id;
+      const nextIndex = context(p,previousShot,null) ? p.shots.findIndex(s => s.id === previousShot) : -1;
       if (nextIndex !== -1) {
-        index = nextIndex;
-        if (previous.tid === undefined && !previous.p.shots[previous.index].takes.length && current().takes.length)
+        index = nextIndex; unavailableShot = undefined;
+        if (mode !== "Take" && previous.tid === undefined && !previous.p.shots[previous.index]?.takes.length && current().takes.length)
           tid = chosen(current())?.id;
       }
-      else { index = Math.max(0, Math.min(index,p.shots.length-1)); tid = chosen(current() || {takes:[]})?.id; mode = startingMode(current()); }
+      else { unavailableShot = previousShot; index = -1; }
       render();
     }
   } catch (err) {
-    ({ p, pid, index, tab, mode, tid, film, mix, questionIndex, reviewReloadRequired } = previous);
+    ({ p, pid, index, tab, mode, tid, film, mix, questionIndex, reviewReloadRequired, expanded, preset, unavailableShot, sourcePreferences, preferenceStorageFailed } = previous);
     if (p) render();
     throw err;
   }
@@ -335,16 +341,57 @@ async function load(id) {
     }
   }
 }
-function jump(n) {
-  if (n === index && current() && tid !== undefined) return;
+const sourceModes = ["Storyboard", "Previs", "Take"];
+const sourceLabels = {Storyboard:"Storyboard", Previs:"Pre-vis", Take:"Film pick"};
+const preferenceKey = () => "backlot.shot-sources." + pid;
+function readPreferences() {
+  sourcePreferences = new Map();
+  preferenceStorageFailed = false;
+  try {
+    const raw = localStorage.getItem(preferenceKey());
+    let entries;
+    try { entries = JSON.parse(raw || "[]"); } catch (_) { return; }
+    if (Array.isArray(entries)) for (const entry of entries) {
+      if (Array.isArray(entry) && entry.length === 2 && context(p,entry[0],null) &&
+          sourceModes.includes(entry[1])) sourcePreferences.set(...entry);
+    }
+  } catch (_) { preferenceStorageFailed = true; }
+}
+function setPreference(s, source) {
+  if (preset !== "Mix" || !context(p,s?.id,null) || !sourceModes.includes(source)) return;
+  sourcePreferences.set(s.id,source);
+  try { localStorage.setItem(preferenceKey(),JSON.stringify([...sourcePreferences].filter(([id]) => context(p,id,null)))); }
+  catch (_) { preferenceStorageFailed = true; }
+}
+function tileSource(s) {
+  if (preset !== "Mix") return preset === "Boards" ? "Storyboard" : preset;
+  return (context(p,s.id,null) && sourcePreferences.get(s.id)) || (selectedTake(s) ? "Take" : s.previs ? "Previs" : s.storyboard ? "Storyboard" : "Take");
+}
+function followSource(s) {
+  mode = tileSource(s);
+  tid = selectedTake(s)?.id;
+  if (preset === "Mix" && !sourcePreferences.has(s.id) && !s.previs && !s.storyboard && s.selected == null && !tid)
+    tid = s.takes.at(-1)?.id;
+}
+function revealTile(focus = false) {
+  const tile = $(`.shot-tile[data-a="jump${index}"]`);
+  tile?.scrollIntoView?.({block:"nearest",inline:"nearest"});
+  if (focus) tile?.focus?.({preventScroll:true});
+}
+function collapse() {
+  expanded = false; moreOpen = false; historyOpen = false;
+  render(); revealTile(true);
+}
+function jump(n, toggle = false) {
+  if (!p.shots[n]) return;
+  if (expanded && n === index && toggle) return collapse();
+  if (expanded && n === index) return;
   if (n !== index) clearUndo();
   moreOpen = false;
-  index = n;
-  tid = chosen(current() || { takes: [] })?.id;
-  mode = startingMode(current());
+  index = n; expanded = true; unavailableShot = undefined;
+  followSource(current());
   historyOpen = false;
-  render();
-  window.scrollTo?.(0, 0);
+  render(); revealTile();
 }
 function render() {
   const navigation = ["Shots", "Film & sound", "Brief", "Feedback"]
@@ -362,7 +409,9 @@ function render() {
   document.querySelectorAll("video,audio").forEach((el) => el.pause());
   document.title = p.title + " · Backlot";
   $("nav").innerHTML = navigation;
+  const gridScroll = $("#shot-list")?.scrollTop || 0;
   $("main").innerHTML = content;
+  if ($("#shot-list")) $("#shot-list").scrollTop = gridScroll;
   if (tab === 0) {
     const text = $("#feedback-text");
     if (text && activeDraft()) text.value = activeDraft().text;
@@ -381,11 +430,11 @@ function render() {
       player.addEventListener("error", update);
       update();
     }
-    for (const img of document.querySelectorAll(".take-card img,.shot-rows img")) img.addEventListener("error", () => { const fallback = document.createElement("span"); fallback.className = "no-poster"; fallback.textContent = "No poster"; img.replaceWith(fallback); });
+    bindTileMedia();
     const board = $("#shot-video")?.querySelector?.("img");
     if (board) board.addEventListener("error", () => board.replaceWith(document.createTextNode("Storyboard unavailable")));
     updateMediaControls();
-    $(".shot-rail [aria-current=true]")?.scrollIntoView?.({block:"nearest"});
+
   }
   if (tab === 0) {
     const rail = $("#takes"), card = $('.take-card[aria-pressed="true"]');
@@ -398,12 +447,58 @@ function render() {
   $("header button[data-a=new]").disabled = reviewReloadRequired;
   if (tab === 1) sync();
 }
+function bindTileMedia() {
+  for (const img of document.querySelectorAll(".take-card img,.shot-tile img")) {
+    img.addEventListener("error", () => {
+      const fallback = document.createElement("span");
+      fallback.className = "no-poster";
+      fallback.textContent = img.closest(".shot-cell")?.querySelector(".source-Storyboard") ? "Storyboard unavailable" : "No poster";
+      img.replaceWith(fallback);
+    }, {once:true});
+  }
+  for (const clip of document.querySelectorAll(".shot-tile video")) {
+    const placeholder = clip.nextElementSibling;
+    const showFrame = () => {
+      if (clip.readyState >= 2 && clip.videoWidth > 0 && !clip.error) {
+        clip.classList.add("frame-ready");
+        placeholder.hidden = true;
+      }
+    };
+    clip.addEventListener("loadedmetadata", () => {
+      if (clip.readyState < 2 && Number.isFinite(clip.duration) && clip.duration > 0)
+        clip.currentTime = Math.min(0.1, clip.duration / 2);
+    }, {once:true});
+    clip.addEventListener("loadeddata", showFrame, {once:true});
+    clip.addEventListener("seeked", showFrame, {once:true});
+    clip.addEventListener("error", () => {
+      clip.remove();
+      placeholder.hidden = false;
+      placeholder.textContent = "Pre-vis unavailable";
+    }, {once:true});
+    showFrame();
+  }
+}
 function startingMode(s) {
   return s?.takes.length ? "Take" : s?.previs ? "Previs" : s?.storyboard ? "Storyboard" : "Take";
 }
 function shots() {
   const s = current();
-  if (!s) return '<section class="empty"><h2>Build your shot list</h2>' + btn("add", "＋ First shot", "gold") + '</section>';
+  const tiles = p.shots.map((shot,i) => {
+    const source = tileSource(shot), choice = selectedTake(shot);
+    const poster = source === "Take" ? choice?.poster : source === "Storyboard" ? shot.storyboard : null;
+    const asset = source === "Take" ? choice?.path : source === "Storyboard" ? shot.storyboard : shot.previs;
+    const label = source === "Take" && choice ? "Take · "+identityLabel(choice.id) : sourceLabels[source];
+    const gap = source === "Take" ? (choice ? "Media unavailable" : "No take in film") : sourceLabels[source]+" unavailable";
+    const picture = source === "Previs" && asset ? `<video muted playsinline preload="auto" aria-label="Pre-vis" src="${esc(asset)}#t=0.1"></video><span class="preview-fallback">Pre-vis · No preview</span>` : asset && poster ? `<img alt="" src="${esc(poster)}">` : asset ? `<span>${sourceLabels[source]} · No poster</span>` : `<span>${gap}</span>`;
+    return `<div class="shot-cell"><button class="shot-tile" data-a="jump${i}" aria-pressed="${expanded && index===i}" ${expanded && index===i ? 'aria-current="true"' : ""}><div class="tile-picture">${picture}</div><div class="tile-title"><strong>${esc(identityLabel(shot.id))}</strong> ${esc(shot.title)}</div>${shot.takes.length>1 ? `<small>${shot.takes.length} takes</small>` : ""}</button>
+      ${preset==="Mix" && context(p,shot.id,null) ? `<select class="source-${source}" data-source-index="${i}" aria-label="Source for ${esc(identityLabel(shot.id))}">${sourceModes.map(m=>`<option value="${m}" ${source===m?"selected":""}>${esc(m===source ? label : sourceLabels[m])}</option>`).join("")}</select>` : `<span class="tile-source source-${source}">${esc(label)}</span>`}</div>`;
+  }).join("");
+  const toolbar = `<div class="row spread shots-toolbar"><h2>Shot list</h2><div class="row presets">${[["Mix","My mix"],["Boards","Boards"],["Previs","Pre-vis"],["Take","Film picks"]].map(([id,label])=>`<button data-a="preset-${id}" aria-pressed="${preset===id}">${label}</button>`).join("")}</div>${btn("add","＋ Add shot")}</div>`;
+  const grid = `<div id="shot-list"><div class="shot-grid">${tiles}</div></div>`;
+  const warning = preferenceStorageFailed ? '<small>Source preferences are available for this session only.</small>' : "";
+  const wrap = detail => `<section class="unified-shots">${toolbar}${warning}${detail}${grid}</section>`;
+  if (!expanded) return wrap(undoEdit && s && undoEdit.shot===s.id && (selectedTake(s) || s.selected == null) ? `<div class="row undo-edit">Saved · ${esc(identityLabel(undoEdit.id))} ${btn("undo","Undo")}</div>` : "");
+  if (!s || !context(p,s.id,null)) return wrap(`<p>Shot context unavailable · ${esc(identityLabel(unavailableShot ?? s?.id))} ${btn("collapse","Collapse")}</p>`);
   const t = validTake(s, tid) ? find(s.takes, tid) : null, selected = selectedTake(s);
   const invalid = s.selected != null && !selected;
   const available = mode === "Take" && t && validTake(s, tid);
@@ -411,7 +506,7 @@ function shots() {
   const active = selected === t && !!selected;
   const start = p.shots.slice(0, index).reduce((a,b) => a+b.frames, p.bumpers?.head || 0);
   const display = mode === "Storyboard" ? (s.storyboard ? `<img src="${esc(s.storyboard)}" alt="Storyboard">` : "Storyboard unavailable") :
-    mode === "Previs" ? video(s.previs, s.storyboard) : t ? video(t.path, t.poster) : s.takes.length || tid != null ? "Take context unavailable" : "No take attached";
+    mode === "Previs" ? (s.previs ? video(s.previs) : "Pre-vis unavailable") : t ? video(t.path, t.poster) : s.takes.length || tid != null ? "Take context unavailable" : "No take attached";
   const more = canDecide && moreOpen ? `<div class="take-menu"><strong>${esc(identityLabel(t.id))}</strong>
     ${active ? btn("remove", "Remove from film") : ""}
     ${t.status === "rejected" ? btn("restore", "Restore") : btn("reject", active ? "Reject and remove from film" : "Reject")}
@@ -421,12 +516,13 @@ function shots() {
   const poster = x => x?.poster ? `<img alt="" src="${esc(x.poster)}">` : '<span class="no-poster">No poster</span>';
   const cards = s.takes.map(x => `<button class="take-card" data-a="preview" data-take="${esc(JSON.stringify(x.id))}" aria-pressed="${validTake(s,x.id) && tid === x.id}" ${validTake(s,x.id) ? "" : "disabled"}>${poster(x)}
     <div class="card-label">${esc(identityLabel(x.id))}${selected === x ? '<span class="film-badge">✓ In film</span>' : ""}</div></button>`).join("");
-  const rail = p.shots.map((x,i) => `<button data-a="jump${i}" ${index === i ? 'aria-current="true"' : ""}><small>${esc(identityLabel(x.id))}</small>${poster(chosen(x) || {poster:x.storyboard})}<span>${esc(x.title)}</span><small>${x.takes.length} ${x.takes.length === 1 ? "take" : "takes"}</small></button>`).join("");
-  return `<div class="shot-desk"><aside class="shot-rail" id="shot-list"><h3>Shots</h3><div class="shot-rows">${rail}</div>${btn("add","＋ Shot")}</aside>
-    <article class="shot-detail"><a class="mobile-shot-list" href="#shot-list">‹ Shot list</a>
-    <div class="row spread shot-heading"><h2><small>${esc(identityLabel(s.id))}</small> ${esc(s.title)}</h2><div class="row source-switch">${[["Storyboard","Storyboard",s.storyboard],["Previs","Pre-vis",s.previs],["Take","Takes",s.takes.length]].map(([id,label,exists]) => `<button data-a="${id}" aria-pressed="${mode===id}">${label}${exists ? "" : " · missing"}</button>`).join("")}</div><div class="row">
-    <button data-a="prev" aria-label="Previous shot" ${index === 0 ? "disabled" : ""}>‹</button><button data-a="next" aria-label="Next shot" ${index === p.shots.length-1 ? "disabled" : ""}>›</button></div></div>
-    <div class="viewer" id="shot-video">${display}</div>
+  return wrap(`<div class="shot-desk"><div class="viewer" id="shot-video">${display}</div>
+    <article class="shot-detail">
+    <div class="row spread shot-heading"><h2><small>${esc(identityLabel(s.id))}</small> ${esc(s.title)}</h2><div class="row source-switch">${[["Storyboard","Storyboard",s.storyboard],["Previs","Pre-vis",s.previs],["Take","Takes",s.takes.length]].map(([id,label,exists]) => `<button data-a="${id}" aria-pressed="${mode===id}">${label}${exists ? "" : " · missing"}</button>`).join("")}</div><div class="row shot-nav">
+    ${btn("collapse","Collapse")}<button data-a="prev" aria-label="Previous shot" ${index === 0 ? "disabled" : ""}>‹</button><button data-a="next" aria-label="Next shot" ${index === p.shots.length-1 ? "disabled" : ""}>›</button></div></div>
+
+    <div class="review-controls">
+    ${mode === "Take" && !t && s.takes.length ? btn("inspect-takes","Inspect takes") : ""}
     ${invalid ? '<p role="alert">'+filmIdentity(s)+'</p>' : ""}
     ${s.takes.some(x => !validTake(s,x.id)) ? '<p role="alert">Some take IDs are missing or ambiguous.</p>' : ""}
     <div class="row take-now">${mode === "Take" && t ? `<strong>${esc(identityLabel(t.id))}</strong><span class="${active ? "film-badge" : "preview-badge"}">${active?"✓ In film":"Preview"}</span>
@@ -436,13 +532,14 @@ function shots() {
     <div class="row spread shot-context"><span>${selected ? mode === "Take" && active ? "" : `<button class="film-shortcut" data-a="chosen">✓ In film · ${esc(identityLabel(selected.id))}</button>` : invalid ? "" : "No take in film"}</span><small>${clock(start)} – ${clock(start+s.frames)}</small></div>
     ${undoEdit && !invalid && undoEdit.shot===s.id ? `<div class="row undo-edit"><span>Saved · ${esc(identityLabel(undoEdit.id))}</span>${btn("undo","Undo")}</div>` : ""}
     ${mode==="Take" && s.takes.length>1 ? '<div id="takes">'+cards+'</div>' : ""}
-    ${available ? inlineFeedback(s,t) : ""}
+    </div>
+    <div class="review-notes">${available ? inlineFeedback(s,t) : ""}</div>
     ${historyOpen ? '<div class="shot-history"><h3>Shot history</h3>'+feedbackGroups(s.id,true,null)+'</div>' : ""}
     <details><summary>Shot direction</summary><p>${esc(s.direction || "No direction yet.")}</p></details>${btn("edit","Edit plan","plain")}
-    </article></div>`;
+    </article></div>`);
 }
 function validTake(s, take) {
-  return typeof take === "string" && !!context(p, s.id, take);
+  return !!s && typeof take === "string" && !!context(p, s.id, take);
 }
 function context(project, shot, take) {
   const shots = project.shots.filter(s => s.id === shot);
@@ -529,7 +626,7 @@ function inlineFeedback(s,t) {
     </form>${feedbackGroups(s.id,true,t.id)}`;
 }
 function updateMediaControls() {
-  const playable = mode === "Take" && mediaReady && validTake(current(),tid);
+  const playable = expanded && current() && mode === "Take" && mediaReady && validTake(current(),tid);
   const draft = activeDraft();
   const composer = $("#feedback-composer");
   if (composer) composer.hidden = !playable && !draft;
@@ -977,11 +1074,12 @@ document.onclick = async (e) => {
   if (["new", "edit", "add"].includes(a)) return modal(a);
   if (a === "browse-prev" || a === "browse-next") return browseQuestion(a === "browse-prev" ? -1 : 1);
   if (a === "preview" || a === "chosen") {
+    if (!expanded || !current()) return;
     const s = current();
     const raw = e.target.closest("[data-a]").dataset.take;
     const target = a === "chosen" ? selectedTake(s)?.id : raw ? JSON.parse(raw) : null;
     if (typeof target !== "string" || !context(p, s.id, target)) return notify("Take target is missing or ambiguous.");
-    tid = target; mode = "Take"; moreOpen = false;
+    tid = target; mode = "Take"; moreOpen = false; setPreference(s,mode);
     render();
     $('.take-card[aria-pressed="true"]')?.focus?.({preventScroll: true});
     return;
@@ -989,10 +1087,10 @@ document.onclick = async (e) => {
   if (a === "more") { moreOpen = !moreOpen; return render(); }
   if (pickerOps.includes(a)) {
     if (a === "undo") {
-      if (!undoEdit || undoEdit.shot !== current()?.id || undoEdit.revision !== p.revision) return;
+      if (!current() || !undoEdit || undoEdit.shot !== current()?.id || undoEdit.revision !== p.revision) return;
       return save(a, {id: undoEdit.id}).catch(err => notify(err.message));
     }
-    if (mode !== "Take" || !validTake(current(), tid) || (a === "use" && !mediaReady)) return;
+    if (!expanded || !current() || mode !== "Take" || !validTake(current(), tid) || (a === "use" && !mediaReady)) return;
     return save(a, {id: tid}).catch(err => notify(err.message));
   }
   if (a === "feedback-context") {
@@ -1004,12 +1102,12 @@ document.onclick = async (e) => {
     if (tab !== 0 || current() !== s) clearUndo();
     moreOpen = false;
     tab = 0;
-    index = p.shots.indexOf(s);
+    index = p.shots.indexOf(s); expanded = true; unavailableShot = undefined;
     tid = take ?? chosen(s)?.id;
     mode = take == null ? startingMode(s) : "Take";
     historyOpen = take == null;
     render();
-    window.scrollTo?.(0, 0);
+    revealTile();
     return;
   }
   if (a.startsWith("feedback-")) return save("feedbackTransition", {
@@ -1018,19 +1116,32 @@ document.onclick = async (e) => {
   if (a.startsWith("tab")) {
     const next = +a.slice(3);
     if (tab === 2 && next !== tab) questionIndex = 0;
-    if (tab !== next) clearUndo();
+    if (tab !== next) { clearUndo(); if (next === 0) expanded = false; }
     moreOpen = false;
     tab = next;
   }
-  else if (a.startsWith("jump")) return jump(+a.slice(4));
+  else if (a === "collapse") return collapse();
+  else if (a.startsWith("preset-")) {
+    preset = a.slice(7);
+    if (expanded && current()) followSource(current());
+    moreOpen = false; render(); if (expanded) revealTile(); return;
+  }
+  else if (a === "inspect-takes") {
+    tid = selectedTake(current())?.id ?? current().takes.at(-1)?.id;
+    mode = "Take"; moreOpen = false;
+  }
+  else if (a.startsWith("jump")) return jump(+a.slice(4),true);
   else if (["prev", "next"].includes(a))
     return jump(
       Math.max(0, Math.min(p.shots.length - 1, index + (a === "next" ? 1 : -1))),
     );
-  else if (["Take", "Storyboard", "Previs"].includes(a)) { mode = a; moreOpen = false; }
+  else if (sourceModes.includes(a)) {
+    if (a === "Take" && tid === undefined) tid = selectedTake(current())?.id ?? current().takes.at(-1)?.id;
+    mode = a; setPreference(current(),a); moreOpen = false;
+  }
   else if (["select", "mix", "export"].includes(a))
     return save(a, { id: a === "mix" ? mix : a === "export" ? film : tid });
-  else if (mode === "Take" && validTake(current(), tid) &&
+  else if (expanded && current() && mode === "Take" && validTake(current(), tid) &&
       (current().selected == null || selectedTake(current())))
     return save("review", { id: tid, status: a }).catch(err => notify(err.message));
   render();
@@ -1039,6 +1150,24 @@ document.onchange = (e) => {
   const v = e.target.value;
   if (saving) { if (e.target.id === "projects") e.target.value = pid; return; }
   if (loading && e.target.id !== "projects") return;
+  if (e.target.dataset?.sourceIndex !== undefined) {
+    const i = Number(e.target.dataset.sourceIndex);
+    setPreference(p.shots[i],v);
+    if (expanded && index === i) { mode = v; if (v==="Take" && tid===undefined) tid = selectedTake(current())?.id; moreOpen = false; }
+    if (expanded && index !== i) {
+      const oldGrid = $("#shot-list");
+      if (oldGrid) {
+        const temporary = document.createElement("div");
+        temporary.innerHTML = shots();
+        const nextGrid = temporary.querySelector("#shot-list");
+        oldGrid.children[0].replaceWith(nextGrid.children[0]);
+        bindTileMedia();
+        if (preferenceStorageFailed) notify("Source preferences are available for this session only.");
+        return;
+      }
+    }
+    render(); return;
+  }
   switch (e.target.id) {
     case "projects":
       return load(v);
@@ -1108,6 +1237,13 @@ document.oninput = (e) => {
 };
 $("dialog").oncancel = (e) => {
   if (saving || editor || reviewSession) { e.preventDefault(); discardEditor(); }
+};
+document.onkeydown = e => {
+  if (saving || loading || tab !== 0 || !expanded || e.altKey || e.ctrlKey || e.shiftKey || e.metaKey || $("dialog").open) return;
+  if (e.key === "Escape" && moreOpen) { e.preventDefault(); moreOpen=false; render(); return; }
+  if (e.target.closest?.("input,textarea,select,video,audio,[contenteditable],dialog,.take-menu")) return;
+  if (e.key === "Escape") { e.preventDefault(); collapse(); }
+  else if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); jump(index+(e.key==="ArrowRight"?1:-1)); }
 };
 window.onbeforeunload = (e) => {
   if (saving || drafts.size || (editor && Object.keys(editorPatch()).length)) {

@@ -460,7 +460,9 @@ const document = {
   },
   createTextNode(text){return text;}
 };
+const storage = new Map();
 const context = vm.createContext({document, window:{}, project, AbortController,
+  localStorage: {getItem:key=>storage.get(key),setItem:(key,value)=>storage.set(key,value)},
   requests, reads, useButton, currentPlayer:()=>player, replacement:()=>mediaReplacement,
   fireMedia: (event, readyState, error=null) => {
     if (!player) throw Error("No attached media available");
@@ -516,6 +518,31 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
   await vm.runInContext(`
     (async () => {
       const click = dataset => document.onclick({target:{closest:() => ({dataset})}});
+      if (expanded || preset !== "Mix" || !$("main").innerHTML.includes("shot-grid") ||
+          $("main").innerHTML.includes('id="shot-video"')) throw Error("Initial grid was expanded");
+      const openingRevision = p.revision;
+      await click({a:"jump1"});
+      if (!expanded || tid !== "a") throw Error("Default film pick unavailable");
+      await click({a:"Storyboard"});
+      if (sourcePreferences.get("09") !== "Storyboard" || sourcePreferences.has("10"))
+        throw Error("Per-shot source preference not isolated");
+      await click({a:"preset-Take"});
+      if (mode !== "Take" || tid !== "a" || !expanded) throw Error("Preset did not follow selection");
+      await click({a:"preset-Mix"});
+      if (mode !== "Storyboard" || !expanded || !$("main").innerHTML.includes("Storyboard unavailable"))
+        throw Error("My mix source gap not restored");
+      readPreferences();
+      if (sourcePreferences.get("09") !== "Storyboard") throw Error("Source choice not persisted");
+      document.onkeydown({key:"ArrowLeft",target:{closest:()=>null},preventDefault(){}});
+      if (index !== 0 || !expanded) throw Error("Keyboard navigation failed");
+      document.onkeydown({key:"ArrowLeft",target:{closest:()=>null},preventDefault(){}});
+      if (index !== 0) throw Error("Keyboard navigation wrapped");
+      document.onkeydown({key:"Escape",target:{closest:()=>null},preventDefault(){}});
+      if (expanded) throw Error("Escape did not collapse");
+      await click({a:"jump1"});
+      await click({a:"collapse"});
+      if (expanded || currentPlayer() || p.revision !== openingRevision || requests.length)
+        throw Error("Collapse or view switch wrote project");
       await click({a:"tab3"});
       const html = $("main").innerHTML;
       if (!html.includes("Correction") || !html.includes("Flag") ||
@@ -526,7 +553,7 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
       const controls = $("main").innerHTML;
       if (!controls.includes("Notes on b") || !controls.includes("Use in film") ||
           !controls.includes("In film · a") || !controls.includes("Request correction") ||
-          !controls.includes("shot-rail") || controls.includes("Add feedback")) throw Error("Missing inline review controls");
+          !controls.includes("shot-grid") || controls.includes("Add feedback")) throw Error("Missing inline review controls");
       const ready = () => fireMedia("loadeddata", 2);
       if (!useButton.disabled || !$("#feedback-composer").hidden) throw Error("Unloaded media allowed review");
       fireMedia("loadedmetadata",1);
@@ -693,7 +720,7 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
         const id=ids[i], label=esc(labels[i]);
         await click({a:"preview",take:JSON.stringify(id)});
         const html=$("main").innerHTML;
-        if (tid!==id || html.split("<small>"+esc(expectedShot)+"</small>").length!==3 ||
+        if (tid!==id || !html.includes("<small>"+esc(expectedShot)+"</small>") || !html.includes("<strong>"+esc(expectedShot)+"</strong>") ||
             !html.includes('class="card-label">'+label) ||
             !html.includes("<strong>"+label+"</strong>") ||
             !html.includes("Notes on "+label) ||
@@ -776,6 +803,7 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
       await click({a:"reload"});
       await click({a:"jump0"});
       await click({a:"jump1"});
+      await click({a:"inspect-takes"});
       if (tid!=="duplicate" || currentPlayer() || !$("main").innerHTML.includes("Take context unavailable")) throw Error("Ambiguous default displayed another take");
       await click({a:"preview",take:JSON.stringify("unique")});
       if (!currentPlayer() || !$("main").innerHTML.includes("/right.mp4")) throw Error("Unique take unavailable");
