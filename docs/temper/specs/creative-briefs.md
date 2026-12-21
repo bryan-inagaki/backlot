@@ -183,11 +183,31 @@ Extend #18 so the filmmaker can review one project's outstanding work offline. D
 
 #### Feedback on the viewed take (#26)
 
-In Shots replace the three capture buttons with **Add feedback**. Beside the player and in the editor show the shot ID, **Viewing** (the exact take ID, Storyboard, Previs or no take) and **Selected** (the selected take ID or explicitly none). Preserve case and make long IDs readable. Keep the viewed take after a successful save.
+In Shots use **Add feedback**. Beside the player and in the editor show the shot ID, what is on screen (the exact take ID, Storyboard, Previs or no take) and **In film** (the chosen take ID or explicitly none). Preserve case and make long IDs readable. Keep the viewed take after a successful save.
 
 Let the filmmaker write first. For a viewed take, **Save note** records an observation without workflow state and **Request correction** opens tracked work. Both default to the viewed take. Keep a secondary, explicit whole-shot option inside the same editor even for shots with only takes. Choosing it preserves the text, clearly changes the target to the same shot without a take and offers only Save note. Returning to take scope restores the original take. In Storyboard, Previs or an empty take view, clearly offer only a shot-wide note, ignoring any remembered take. Block missing or ambiguous intended targets with an explanation. Require nonblank text within existing limits. Neither action changes review or selection. Keep **Needs work** separate.
 
 Bind the draft to its opening project, revision, shot and optional take. Guard navigation and duplicate submissions while editing or saving. Never redirect or silently discard text on a view change, attachment, stale revision or failed, timed-out or unexpected response. Retain text for copying and explain recovery. Require explicit discard before losing unsaved text on cancel or studio navigation, keeping it if reload fails. Clear only when the response advances the revision by one and confirms a new entry on the exact target with the submitted trimmed text. For notes require one additional matching observation compared with the opening count, even for repeated text. For corrections require the new revision’s open correction. Keep existing local access protections and treat text only as data.
+
+#### Choosing a take for a shot
+
+Follow the tested take-picker mock in Shots. Put the shot ID and title above the player with a persistent **In film** shortcut to the chosen take or **No take in film**. Replace the take dropdown with labeled thumbnail buttons beside the player in landscape and below it in portrait. Highlight the preview in gold, indicate it to assistive technology and mark only the chosen card with a green check and **In film**. Use text even without a poster. Keep all takes reachable with touch and keyboard. Under the player show the exact take ID and its role (Preview or In film), with review status accessible. Retain timing warnings, plan controls, shot list, Storyboard, Previs, feedback and all other studio tabs.
+
+Document the standing workflow for Backlot screen changes in the project guidance. Before spec approval, let the filmmaker try a functional mock with realistic local fixtures on their iPad over Tailscale. Iterate to agreement, then compare the implemented screen against that mock. Keep private links, identities and footage out of the repository.
+
+Open each shot on its chosen take. With no choice preview the last attached take, or show the existing empty state. An explicit feedback link opens its exact target. Tapping a card or the shortcut switches the player to that take without writing anything. Never treat a preview as a choice. Hide new take decisions in Storyboard and Previs. An existing Undo remains available there and names the affected take. Keep **Add feedback** on the viewed target.
+
+If the stored choice is present but does not uniquely identify an approved take in the shot, show an invalid-choice warning and repair guidance. Never mark a substitute as chosen. Allow preview of valid takes but block picker decisions and Undo on that shot in both studio and server until the choice is repaired. Treat absent or null selection as no choice.
+
+For an unchosen preview offer **Use this take** next to **Add feedback**. One tap explicitly approves and chooses that take for this shot in a single save, with no separate confirmation. Show **Restore & use this take** for rejected footage. For a take needing work, visibly identify its status before use. Keep any outstanding feedback open or deferred. Hide the use action for the current choice. Never change the previous take's review when switching. In film means the project choice for this shot. Existing exports stay as they were.
+
+Move secondary actions into a labeled More menu for that take. **Remove from film** clears only the current choice, leaving approval intact. **Reject** clears the choice only when rejecting that chosen take. **Restore** returns a rejected take to unreviewed without choosing it. Keep **Needs work** and standalone approval available separately with existing behavior. Explicitly label actions that will clear the choice. Retain the old approval-only and approved-only selection operations for compatibility.
+
+Offer immediate **Undo** for use, remove, reject and restore after confirmed success. Undo restores the exact preceding choice (including none) and affected review status in one new save, leaving the current preview alone. Offer it for at least five seconds unless another save starts, the project, shot or tab changes, or the page reloads. Only undo the latest eligible project edit at the same revision. Derive reversal from saved activity and verify the current state. Never trust a client-supplied prior state. No undo of feedback, Needs work, standalone approval, legacy decisions or Undo itself.
+
+Use the existing protected save route, project lock and revision checks. Resolve exact unique IDs in the specified shot on the server. Refuse malformed or ambiguous targets, forged fields, invalid transitions and stale or duplicate writes without partial changes. Explain missing or ambiguous IDs in the studio and never silently choose another take. Guard pending requests, menu targets, feedback drafts and project switches. Show success and update the choice only after verifying the active project, the next revision, unique matching shot and take IDs, the expected resulting review status and the expected shot choice, including both restored values for Undo. On failure or uncertainty show recovery guidance and require a fresh read before retrying. Never automatically retry.
+
+Record one validated activity entry per new action, including Undo, with shot and take IDs, before and after status and choice, and the reversed revision for Undo. Validate action-specific transitions as well as types. Use must switch the choice to the target and leave it approved. Remove requires that chosen approved target. Reject requires a non-rejected target and Restore requires rejection. Reject impossible entries and any Undo that does not exactly invert the immediately preceding eligible entry on the same shot and take. Keep older activity readable. Preserve review checkpoints, prior history, other takes, feedback, media, brief approvals and exports. Document the interaction and the meaning of In film. No media processing or generation.
 
 #### Inbox and review actions
 
@@ -207,6 +227,9 @@ Guard pending saves and project switches. On stale, failed or uncertain saves sh
 
 **Must do:**
 
+- Record the mock-first workflow for future screen changes. Test invalid existing choices, mismatched responses and impossible activity, including Undo across takes or intervening edits.
+- With A in film, preview B without a write, use B in one tap and reopen on B. Test returning to A, no choice, rejected and needs-work takes, standalone approval, remove, reject, restore and immediate Undo, including exact state and activity in fresh CLI reads.
+- Verify failed, concurrent, forged and stale actions including Undo cannot partly change the choice or overwrite later work. Compare the implementation to the approved mock at portrait and landscape iPad sizes with long IDs, many takes, missing posters and empty shots.
 - With A selected and B viewed, save a note and request a correction on B. Verify both labels, unchanged decisions, exact Feedback navigation and activity after reload. Cover no selection and shot-only capture, explicit whole-shot scope with a take viewed and repeated identical text.
 - Test draft protection across view and project changes, concurrent attachment, failed saves and recovery. Check the capture flow with local fixtures at portrait and landscape iPad widths, including long IDs and reachable controls.
 - Exercise a shot observation, a take correction and Needs work on another take. Find both open items together, navigate to the originals after reordering, defer one and resolve the other. Reload and verify original content, IDs, states and activity.
@@ -215,7 +238,7 @@ Guard pending saves and project switches. On stale, failed or uncertain saves sh
 
 **May miss:**
 
-- Editing or deleting feedback, assigning people, bulk actions, review summaries and checkpoints (#20), live updates (#21), comparisons (#22 and #15), and any media processing or automation.
+- Multi-level or persistent Undo, editing or deleting feedback, assigning people, bulk actions, live updates (#21), replacement links and comparison (#22 and #15), and any media processing or automation.
 
 ## Resume a project review (#20)
 
