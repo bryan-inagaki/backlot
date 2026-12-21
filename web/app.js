@@ -98,7 +98,7 @@ async function api(url, data) {
     clearTimeout(timeout);
   }
 }
-function validateProject(project) {
+function validateProject(project, expectedId) {
   const object = value => value && typeof value === "object" && !Array.isArray(value);
   const records = value => Array.isArray(value) && value.every(object);
   const textList = value => Array.isArray(value) && value.every(x => typeof x === "string");
@@ -115,6 +115,7 @@ function validateProject(project) {
       !project.shots.every(s => records(s.takes) && records(s.notes))) {
     throw Error("Invalid project response. Reload before editing.");
   }
+  if (project.project !== expectedId) throw Error("Unexpected project identity. Reload before retrying.");
   validateReview(project);
   if (project.feedback !== undefined && (!records(project.feedback) ||
       new Set(project.feedback.map(x => x.id)).size !== project.feedback.length ||
@@ -127,7 +128,7 @@ function validateProject(project) {
   }
 }
 function installProject(project, newProject) {
-  validateProject(project);
+  validateProject(project, newProject ?? pid);
   const previous = { p, pid, index, tab, mode, tid, film, mix, questionIndex, reviewReloadRequired };
   try {
     p = project;
@@ -184,7 +185,7 @@ async function save(op, fields = {}, draft) {
     });
     if (project !== pid) throw Error("Project changed during save.");
     if (updated.revision !== revision + 1) throw Error("Unexpected save revision.");
-    validateProject(updated);
+    validateProject(updated, project);
     if (draft && op === "note") {
       const count = draft.notes.filter(n => (n.take ?? null) === fields.id && n.text === fields.note).length;
       if (matchingNotes(updated, fields.shot, fields.id, fields.note) !== count + 1)
@@ -206,7 +207,6 @@ async function save(op, fields = {}, draft) {
         throw Error("Unexpected feedback result.");
     }
     if (review) {
-      if (updated.project !== project) throw Error("Unexpected project identity. Reload before retrying.");
       const result = context(updated, shot.id, fields.id);
       const status = op === "review" ? fields.status : take.status;
       const selected = op === "select" ? take.id :
@@ -216,7 +216,6 @@ async function save(op, fields = {}, draft) {
         throw Error("Unexpected review result. Reload before retrying.");
     }
     if (picker) {
-      if (updated.project !== project) throw Error("Unexpected project identity. Reload before retrying.");
       const result = context(updated, shot.id, fields.id);
       if (!result || (result.selected ?? null) !== expected.selected ||
           find(result.takes, fields.id)?.status !== expected.status ||
@@ -271,7 +270,7 @@ async function load(id) {
       // Resolve the affected project's uncertain decision before leaving it.
       // A failed recovery read must not prevent access to a healthy project.
       try {
-        validateProject(await api("/project/" + encodeURIComponent(pid)));
+        validateProject(await api("/project/" + encodeURIComponent(pid)), pid);
       } catch (err) {
         if (feedbackDraft) throw err;
         if (sequence === loadSequence) notify("Could not reload the prior project. " + err.message);
@@ -408,7 +407,7 @@ function shots() {
    )}</div><small>${clock(start)} – ${clock(start + s.frames)}</small></div>` : ""}
   <div class="row spread take-now"><div>Viewing <strong>${esc(mode === "Take" ? (t || tid != null ? identityLabel(tid) : "No take") : mode)}</strong>
   ${available ? `<span class="${active ? "film-badge" : "preview-badge"}">${active ? "In film" : "Preview"}</span>` : ""}
-  <span class="visually-hidden">In film <strong>${esc(s.selected == null ? "None" : identityLabel(s.selected))}</strong></span></div>
+  <span class="visually-hidden">${filmIdentity(s)}</span></div>
   ${available ? `<small>${t.status === "changes" ? "Needs work" : esc(t.status)} · ${clock(start)} – ${clock(start + s.frames)} · ${t.width} × ${t.height} · ${+t.seconds.toFixed(2)}s ${Math.round(t.seconds * p.delivery.fps) !== s.frames ? " · Timing differs" : ""}</small>` : ""}</div>
   <div class="row actions take-actions">${canDecide && !active ? btn("use", t.status === "rejected" ? "Restore & use this take" : "Use this take", "gold") : ""}
   ${btn("add-feedback", "Add feedback", active ? "gold" : "")}${canDecide ? btn("more", "More") : ""}</div>${more}
@@ -470,11 +469,17 @@ function identityLabel(id) {
   return JSON.stringify(id).replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, char =>
     char.split("").map(unit => "\\u" + unit.charCodeAt(0).toString(16).padStart(4, "0")).join(""));
 }
+function filmIdentity(s) {
+  const selected = selectedTake(s);
+  if (s.selected != null && !selected)
+    return "Invalid choice <strong>" + esc(identityLabel(s.selected)) + "</strong>. Repair the stored selection.";
+  return "In film <strong>" + esc(selected ? identityLabel(selected.id) : "None") + "</strong>";
+}
 function feedbackIdentity(s, viewing, take) {
   return '<div class="feedback-identity"><div>Shot <strong>' + esc(identityLabel(s.id)) +
     '</strong></div><div>Viewing <strong>' +
     esc(viewing === "Take" ? (find(s.takes, take) || take != null ? identityLabel(take) : "No take") : viewing) +
-    '</strong></div><div>In film <strong>' + esc(s.selected == null ? "None" : identityLabel(s.selected)) + '</strong></div></div>';
+    '</strong></div><div>' + filmIdentity(s) + '</div></div>';
 }
 function updateFeedbackScope() {
   const draft = feedbackDraft;
@@ -641,7 +646,7 @@ async function decideBrief(action) {
   try {
     const updated = await api("/save", {project, revision, op: "briefReview", action});
     if (pid !== project) return;
-    validateProject(updated);
+    validateProject(updated, project);
     const expected = {submit: "inReview", "request-changes": "draft", approve: "approved"}[action];
     const next = updated.briefReview;
     if (updated.revision !== revision + 1 || next.status !== expected ||

@@ -444,7 +444,8 @@ const context = vm.createContext({document, window:{}, project, AbortController,
   fetch: async (url, options) => {
     if (url !== "/save" && failure === "load") throw Error("Load failed");
     if (url !== "/save") return {ok:true, json:async () =>
-      url === "/projects" ? [{id:"test",title:"Test"}] : structuredClone(project)};
+      url === "/projects" ? [{id:"test",title:"Test"}] :
+        failure === "wrong-load" ? {...structuredClone(project), project:"other"} : structuredClone(project)};
     const data = JSON.parse(options.body);
     requests.push(data);
     if (failure === "pending") await new Promise(resolve => { releaseSave = resolve; });
@@ -465,7 +466,8 @@ const context = vm.createContext({document, window:{}, project, AbortController,
       t.status = "approved";
       if (failure !== "picker-mismatch") shot.selected = t.id;
     } else throw Error("Unexpected request");
-    return {ok:true, json:async () => structuredClone(project)};
+    return {ok:true, json:async () => failure === "wrong-project"
+      ? {...structuredClone(project), project:"other"} : structuredClone(project)};
   },
   setTimeout() {}, clearTimeout() {}});
 vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
@@ -565,6 +567,23 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
           $("#feedback-target").textContent !== "Target: Take " + JSON.stringify(cr))
         throw Error("Editor failed to distinguish unusual ID");
       await click({a:"cancel"});
+      const rejected = legacy.takes.find(t => t.id === lf);
+      rejected.status = "rejected";
+      for (const invalidChoice of [lf, "missing"]) {
+        legacy.selected = invalidChoice;
+        render();
+        const label = esc(identityLabel(invalidChoice));
+        const player = $("main").innerHTML;
+        if (!player.includes("Invalid choice <strong>" + label) ||
+            player.includes("In film <strong>" + label))
+          throw Error("Invalid choice labelled In film in player");
+        await click({a:"add-feedback"});
+        if (!$("dialog").html.includes("Invalid choice <strong>" + label) ||
+            $("dialog").html.includes("In film <strong>" + label))
+          throw Error("Invalid choice labelled In film in feedback editor");
+        await click({a:"cancel"});
+      }
+      rejected.status = "approved";
       legacy.selected = "a";
       legacy.takes.splice(-2);
       legacy.takes.push({...legacy.takes[0],id:null}, {...legacy.takes[0],id:undefined});
@@ -687,6 +706,24 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
       await click({a:"use"});
       if (current().selected !== "b" || tid !== "b" || !undoEdit)
         throw Error("Use did not make a single confirmed selection");
+      for (const op of ["note", "correction"]) {
+        await click({a:"add-feedback"});
+        const text = "Wrong project " + op;
+        setDraft(text);
+        const before = p;
+        setFailure("wrong-project");
+        await submit(op);
+        if (p !== before || !reviewReloadRequired || !feedbackDraft || draftText() !== text ||
+            !$("#feedback-error").textContent.includes("project identity"))
+          throw Error("Wrong-project feedback response installed");
+        setFailure("wrong-load");
+        await click({a:"reload"});
+        if (p !== before || !reviewReloadRequired || !feedbackDraft || draftText() !== text)
+          throw Error("Wrong-project reload installed or discarded draft");
+        setFailure("");
+        await click({a:"reload"});
+        await click({a:"feedback-context",shot:JSON.stringify("09"),take:JSON.stringify("b")});
+      }
     })()
   `, context);
 })().catch(error => { console.error(error); process.exitCode = 1; });
@@ -1347,7 +1384,7 @@ function makeRow() {
     remove() {},
   };
 }
-const projectList = [{id:"fast", title:"Fast"}, {id:"slow", title:"Slow"}, {id:"invalid", title:"Invalid"}, {id:"render-error", title:"Render error"}];
+const projectList = [{id:"fast", title:"Fast"}, {id:"slow", title:"Slow"}, {id:"invalid", title:"Invalid"}, {id:"render-error", title:"Render error"}, {id:"wrong", title:"Wrong"}];
 const dialog = {
   set innerHTML(html) {
     for (const [, name, text] of html.matchAll(/<textarea name="([^"]+)"[^>]*>([\s\S]*?)<\/textarea>/g)) {
@@ -1370,6 +1407,7 @@ const context = vm.createContext({
   setHold: () => { hold = true; },
   completeSave: () => finishSave(),
   malformedSave: () => finishSave(null),
+  wrongProjectSave: () => finishSave({...project, project:"wrong", ...saves.at(-1).patch, revision:project.revision + 1}),
   failRender: () => { failMainRender = true; },
   completeSlow: () => finishSlow(),
   expire: () => deadline(),
@@ -1381,14 +1419,15 @@ const context = vm.createContext({
   },
   fetch: async (url, options) => {
     if (url === "/projects") return {ok: true, json: async () => projectList};
-    if (url === "/project/slow") return new Promise(resolve => { finishSlow = () => resolve({ok:true,json:async () => ({...project,title:"Slow"})}); });
-    if (url === "/project/fast") return {ok: true, json: async () => ({...project,title:"Fast"})};
-    if (url === "/project/invalid") return {ok: true, json: async () => ({...project,title:"Invalid",shots:null})};
-    if (url === "/project/render-error") return {ok: true, json: async () => ({...project,title:"Render error",shots:[{id:"01",frames:24,takes:[{id:"v1"}],notes:[]}]})};
+    if (url === "/project/slow") return new Promise(resolve => { finishSlow = () => resolve({ok:true,json:async () => ({...project,project:"slow",title:"Slow"})}); });
+    if (url === "/project/fast") return {ok: true, json: async () => ({...project,project:"fast",title:"Fast"})};
+    if (url === "/project/wrong") return {ok: true, json: async () => ({...project,project:"fast",title:"Wrong"})};
+    if (url === "/project/invalid") return {ok: true, json: async () => ({...project,project:"invalid",title:"Invalid",shots:null})};
+    if (url === "/project/render-error") return {ok: true, json: async () => ({...project,project:"render-error",title:"Render error",shots:[{id:"01",frames:24,takes:[{id:"v1"}],notes:[]}]})};
     if (url === "/save") {
       saves.push(JSON.parse(options.body));
       if (hold) return new Promise(resolve => {
-        finishSave = (record = {...project, ...saves.at(-1).patch, revision:project.revision + 1}) => resolve({ok:true,json:async () => record});
+        finishSave = (record = {...project, project:saves.at(-1).project, ...saves.at(-1).patch, revision:project.revision + 1}) => resolve({ok:true,json:async () => record});
       });
       Object.assign(project, saves.at(-1).patch);
       project.revision++;
@@ -1429,6 +1468,9 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
       sectionModal("concept");
       fields.brief.value = "load draft";
       const oldProject = p;
+      await load("wrong");
+      if (p !== oldProject || pid !== "fast" || !editor || fields.brief.value !== "load draft")
+        throw Error("Wrong-project switch installed or discarded brief draft");
       await load("invalid");
       if (p !== oldProject || pid !== "fast" || tab !== 2 || !editor || fields.brief.value !== "load draft")
         throw Error("invalid project load lost previous selection or editor");
@@ -1490,6 +1532,14 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
       await renderSave;
       if (p !== beforeMalformed || !editor?.reloadRequired || fields.brief.value !== "render failure draft")
         throw Error("successful save with failed rendering lost draft or old selection");
+      discardEditor();
+      sectionModal("concept");
+      fields.brief.value = "wrong project draft";
+      const wrongSave = document.onsubmit(event);
+      wrongProjectSave();
+      await wrongSave;
+      if (p !== beforeMalformed || !editor?.reloadRequired || fields.brief.value !== "wrong project draft")
+        throw Error("Wrong-project brief save lost draft or installed wrong project");
     })()
   `, context);
   console.log(JSON.stringify(saves));
@@ -1502,7 +1552,7 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
             timeout=5,
         )
         self.assertEqual(result.returncode, 0, result.stderr.decode())
-        first, second, third, fourth, fifth, sixth, seventh, eighth = json.loads(result.stdout)
+        first, second, third, fourth, fifth, sixth, seventh, eighth, ninth = json.loads(result.stdout)
         self.assertEqual(first["patch"], {"continuity": ["changed"]})
         self.assertEqual(second["patch"], {"brief": "changed concept"})
         self.assertEqual(first["revision"], 0)
@@ -1514,6 +1564,7 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
         self.assertEqual(sixth["patch"], {"openQuestions": ["\nfirst\r\nsecond", "new\nmultiline"]})
         self.assertEqual(seventh["patch"], {"brief": "malformed response draft"})
         self.assertEqual(eighth["patch"], {"brief": "render failure draft"})
+        self.assertEqual(ninth["patch"], {"brief": "wrong project draft"})
 
     def test_studio_review_inspection_and_uncertain_response(self):
         project = b.load("test")
@@ -1556,7 +1607,7 @@ const context = vm.createContext({
     }
     if (url === "/project/other") {
       reads.push(url);
-      return {ok: true, json: async () => ({...records[2], title:"Other"})};
+      return {ok: true, json: async () => ({...records[2], project:"other", title:"Other"})};
     }
     if (url === "/save") {
       writes.push(JSON.parse(options.body));
@@ -1671,7 +1722,7 @@ const context = vm.createContext({
     if (options.method === "POST") writes++;
     if (url === "/projects") return {ok: true, json: async () => [{id:"test", title:"Test"}, {id:"shots", title:"Shots"}]};
     if (url === "/project/test") return {ok: true, json: () => { readingBody = true; return hung ? new Promise(() => {}) : Promise.resolve(structuredClone(project)); }};
-    if (url === "/project/shots") return {ok: true, json: async () => ({...project, shots:[{id:"01",title:"First",frames:24,takes:[],notes:[]}]})};
+    if (url === "/project/shots") return {ok: true, json: async () => ({...project, project:"shots", shots:[{id:"01",title:"First",frames:24,takes:[],notes:[]}]})};
     throw Error(url);
   },
   setTimeout(callback, ms) { if (ms === 10000) deadline = callback; },
