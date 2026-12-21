@@ -35,7 +35,7 @@ const options = (a, id, label = (x) => x.label) =>
     )
     .join("");
 const mutationActions = new Set(["new", "edit", "add", "select", "mix", "export",
-  "unreviewed", "approved", "changes", "rejected", "note-shot", "note-take", "correction"]);
+  "unreviewed", "approved", "changes", "rejected", "add-feedback"]);
 const btn = (a, t, c = "") =>
   `<button data-a="${a}" class="${c}"${reviewReloadRequired && mutationActions.has(a) ? " disabled" : ""}>${t}</button>`;
 const clock = (f) =>
@@ -137,12 +137,20 @@ function installProject(project, newProject) {
     throw err;
   }
 }
-async function save(op, fields = {}) {
+function matchingNotes(project, shot, take, text) {
+  const s = context(project, shot, take);
+  if (!s) throw Error("Feedback target is missing or ambiguous.");
+  return s.notes.filter(n => (n.take ?? null) === take && n.text === text).length;
+}
+async function save(op, fields = {}, draft) {
   if (saving || loading || reviewReloadRequired) return;
-  const project = pid;
-  const revision = p.revision;
+  const project = draft?.project ?? pid;
+  const revision = draft?.revision ?? p.revision;
   freezeEditor(true);
   try {
+    if (draft && (draft !== feedbackDraft || project !== pid ||
+        revision !== p.revision || !context(p, draft.shot, draft.id)))
+      throw Error("Feedback target or project changed.");
     const updated = await api("/save", {
       project,
       revision,
@@ -150,12 +158,18 @@ async function save(op, fields = {}) {
       ...(op === "feedbackTransition" ? {} : {shot: current()?.id}),
       ...fields,
     });
-    if (project !== pid) return;
+    if (project !== pid) throw Error("Project changed during save.");
     if (updated.revision !== revision + 1) throw Error("Unexpected save revision.");
+    validateProject(updated);
+    if (draft && op === "note") {
+      const count = draft.notes.filter(n => (n.take ?? null) === fields.id && n.text === fields.note).length;
+      if (matchingNotes(updated, fields.shot, fields.id, fields.note) !== count + 1)
+        throw Error("Unexpected note result.");
+    }
     if (op === "correction") {
       const item = find(updated.feedback || [], revision + 1);
       if (item?.kind !== "correction" || item.state !== "open" ||
-          item.shot !== fields.shot || item.take !== fields.id || item.text !== fields.note.replace(/^[\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/g, ""))
+          item.shot !== fields.shot || item.take !== fields.id || item.text !== fields.note)
         throw Error("Unexpected correction result.");
     }
     if (op === "review" && fields.status === "changes" &&
@@ -169,6 +183,7 @@ async function save(op, fields = {}) {
     }
     installProject(updated);
     notify("Saved to " + p.title);
+    return true;
   } catch (err) {
     if (["note", "correction", "feedbackTransition", "review"].includes(op)) {
       reviewReloadRequired = true;
@@ -181,7 +196,11 @@ async function save(op, fields = {}) {
     throw err;
   } finally {
     freezeEditor(false);
-    if (feedbackDraft && reviewReloadRequired) $("#feedback-submit").disabled = true;
+    if (feedbackDraft && reviewReloadRequired) {
+      $("#feedback-submit").disabled = true;
+      $("#feedback-correction").disabled = true;
+      $("#feedback-scope").disabled = true;
+    }
   }
 }
 async function load(id) {
@@ -206,6 +225,7 @@ async function load(id) {
       try {
         validateProject(await api("/project/" + encodeURIComponent(pid)));
       } catch (err) {
+        if (feedbackDraft) throw err;
         if (sequence === loadSequence) notify("Could not reload the prior project. " + err.message);
       }
       if (sequence !== loadSequence) return;
@@ -308,11 +328,11 @@ function shots() {
    .map((x) => btn(x, x, x === mode ? "active" : ""))
    .join(
      "",
-   )}</div><small>${clock(start)} – ${clock(start + s.frames)}</small></div></div>
+   )}</div><small>${clock(start)} – ${clock(start + s.frames)}</small></div>${feedbackIdentity(s, mode, tid)}</div>
  <aside><div class="row spread"><b>SHOT ${esc(s.id)}　/　${duration(s.frames)}</b>${btn("edit", "Edit plan", "plain")}</div><h2>${esc(s.title)}</h2>
  ${
    t && mode === "Take"
-     ? `<div class="row"><select id="takes" aria-label="Take">${options(s.takes, tid, (x) => (s.selected === x.id ? "✓ " : "") + x.id.toUpperCase() + " · " + x.status)}</select>${s.selected === tid ? '<span class="good">✓ Selected</span>' : t.status === "approved" ? btn("select", "Select", "gold") : ""}</div>
+     ? `<div class="row"><div class="take-picker"><select id="takes" aria-label="Take">${options(s.takes.map(x => ({...x, id: JSON.stringify(x.id) ?? "", label: (s.selected != null && s.selected === x.id ? "✓ " : "") + identityLabel(x.id) + " · " + x.status})), JSON.stringify(tid) ?? "")}</select></div>${s.selected != null && s.selected === tid ? '<span class="good">✓ Selected</span>' : t.status === "approved" ? btn("select", "Select", "gold") : ""}</div>
  <p>${t.width} × ${t.height}　 ·　 ${+t.seconds.toFixed(2)}s ${Math.round(t.seconds * p.delivery.fps) !== s.frames ? " · Timing differs" : ""}</p>
  <div class="row actions">${[
    ["approved", "Approve"],
@@ -324,8 +344,7 @@ function shots() {
      : ""
  }
  <hr><strong>Feedback</strong>
- <div class="row shot-feedback-actions">${btn("note-shot", "Shot observation")}${t && mode === "Take" ?
-   btn("note-take", "Take observation") + btn("correction", "Request correction") : ""}</div>
+ <div class="row shot-feedback-actions">${btn("add-feedback", "Add feedback", "gold")}</div>
  ${feedbackGroups(s.id)}
  <details ${t ? "" : "open"}><summary>Shot direction</summary><p>${esc(s.direction || "No direction yet.")}</p></details></aside></div>
  <div class="row spread strip"><strong>Shot list　<small>${p.shots.length}</small></strong><div class="row">${btn("prev", "←")}${btn("next", "→")}${btn("add", "＋ Shot")}</div></div>
@@ -360,7 +379,7 @@ function feedbackGroups(shot) {
         x.kind === "flag" && x.state !== "resolved" && x.shot === item.shot && x.take === item.take);
       const actions = {open: ["defer", "resolve"], deferred: ["resolve", "reopen"], resolved: blocked ? [] : ["reopen"]};
       return '<article class="feedback-item"><small>Shot ' + esc(item.shot) +
-        (item.take == null ? "" : " · Take " + esc(item.take || "[unknown]")) +
+        (item.take == null ? "" : " · Take " + esc(identityLabel(item.take))) +
         (item.state ? " · " + (item.kind === "flag" ? "Flag" : "Correction") + " · " + esc(item.state) : "") + '</small><p>' + esc(item.text) + '</p><div class="row">' +
         (available ? '<button data-a="feedback-context"' + attrs + '>Open in Shots</button>' : '<small>Context unavailable</small>') +
         (actions[item.state] || []).map(action => '<button data-a="feedback-' + action +
@@ -371,17 +390,43 @@ function feedbackGroups(shot) {
 function feedback() {
   return '<h2>Feedback</h2>' + feedbackGroups();
 }
-function feedbackModal(action) {
-  if (reviewReloadRequired) return;
-  const shot = current()?.id, take = action === "note-shot" ? null : tid;
-  if (!context(p, shot, take)) return notify("Feedback target is missing or ambiguous.");
-  feedbackDraft = {shot, id: take, op: action === "correction" ? "correction" : "note"};
-  $("dialog").innerHTML = '<form id="feedback-editor"><h2>' +
-    (action === "correction" ? "Request correction" : "Add observation") + '</h2><p>Shot ' +
-    esc(shot) + (take == null ? "" : " · Take " + esc(take)) +
-    '</p><label>Feedback text<textarea required maxlength="4000" name="note" rows="5"></textarea></label>' +
-    '<p role="alert" id="feedback-error"></p><div class="row">' +
-    '<button type="button" id="feedback-reload" hidden data-a="reload">Reload project</button><button type="button" data-a="cancel">Cancel</button><button id="feedback-submit" class="gold">Save</button></div></form>';
+function identityLabel(id) {
+  if (typeof id !== "string" || !id.trim()) return "[Missing ID]";
+  const unusual = /[\p{Cc}\p{Cf}\u2028\u2029"\\]/u;
+  if (!unusual.test(id)) return id;
+  return JSON.stringify(id).replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, char =>
+    char.split("").map(unit => "\\u" + unit.charCodeAt(0).toString(16).padStart(4, "0")).join(""));
+}
+function feedbackIdentity(s, viewing, take) {
+  return '<div class="feedback-identity"><div>Shot <strong>' + esc(identityLabel(s.id)) +
+    '</strong></div><div>Viewing <strong>' +
+    esc(viewing === "Take" ? (find(s.takes, take) || take != null ? identityLabel(take) : "No take") : viewing) +
+    '</strong></div><div>Selected <strong>' + esc(s.selected == null ? "None" : identityLabel(s.selected)) + '</strong></div></div>';
+}
+function updateFeedbackScope() {
+  const draft = feedbackDraft;
+  $("#feedback-target").textContent = draft.id === null ? "Target: Whole shot" : "Target: Take " + identityLabel(draft.id);
+  $("#feedback-correction").hidden = draft.id === null;
+  $("#feedback-scope").hidden = draft.take === null;
+  $("#feedback-scope").textContent = draft.id === null ? "Return to viewed take" : "Note for whole shot instead";
+}
+function feedbackModal() {
+  if (reviewReloadRequired || feedbackDraft) return;
+  const s = current(), shot = s?.id, take = mode === "Take" ? tid ?? null : null;
+  if ((mode === "Take" && take === null && find(s?.takes || [], tid)) ||
+      !context(p, shot, take)) return notify("Feedback target is missing or ambiguous.");
+  feedbackDraft = {project: pid, revision: p.revision, shot, take, id: take,
+    notes: s.notes.map(n => ({...n}))};
+  $("dialog").innerHTML = '<form id="feedback-editor"><h2>Add feedback</h2>' +
+    feedbackIdentity(s, mode, tid) + '<p class="feedback-identity" id="feedback-target"></p>' +
+    '<label>Feedback text<textarea required maxlength="4000" name="note" rows="5"></textarea></label>' +
+    '<p role="alert" id="feedback-error"></p><div class="row shot-feedback-actions">' +
+    '<button type="button" id="feedback-scope" data-a="feedback-scope"></button>' +
+    '<button type="button" id="feedback-reload" hidden data-a="reload">Reload project</button>' +
+    '<button type="button" data-a="cancel">Cancel</button>' +
+    '<button id="feedback-submit" class="gold" value="note">Save note</button>' +
+    '<button id="feedback-correction" value="correction">Request correction</button></div></form>';
+  updateFeedbackScope();
   $("dialog").showModal();
 }
 function screening() {
@@ -783,6 +828,13 @@ document.onclick = async (e) => {
   if (a === "reload") return load(pid || $("#projects").value);
   if (loading) return;
   if (a === "cancel") return discardEditor();
+  if (feedbackDraft) {
+    if (a === "feedback-scope" && !reviewReloadRequired && feedbackDraft.take !== null) {
+      feedbackDraft.id = feedbackDraft.id === null ? feedbackDraft.take : null;
+      updateFeedbackScope();
+    }
+    return;
+  }
   if (a.startsWith("brief-review-")) {
     if (editor) return;
     const action = a.slice(13);
@@ -803,7 +855,7 @@ document.onclick = async (e) => {
   if (a.startsWith("section-")) return sectionModal(a.slice(8));
   if (["new", "edit", "add"].includes(a)) return modal(a);
   if (a === "browse-prev" || a === "browse-next") return browseQuestion(a === "browse-prev" ? -1 : 1);
-  if (["note-shot", "note-take", "correction"].includes(a)) return feedbackModal(a);
+  if (a === "add-feedback") return feedbackModal();
   if (a === "feedback-context") {
     const dataset = e.target.closest("[data-a]").dataset;
     const shot = JSON.parse(dataset.shot);
@@ -839,13 +891,24 @@ document.onchange = (e) => {
   const v = e.target.value;
   if (saving) { if (e.target.id === "projects") e.target.value = pid; return; }
   if (loading && e.target.id !== "projects") return;
+  if (feedbackDraft && e.target.id !== "projects") {
+    if (e.target.id === "takes") e.target.value = JSON.stringify(tid) ?? "";
+    return;
+  }
   switch (e.target.id) {
     case "projects":
       return load(v);
-    case "takes":
-      tid = v;
+    case "takes": {
+      let target;
+      try { target = JSON.parse(v); } catch {}
+      if (typeof target !== "string" || !context(p, current()?.id, target)) {
+        e.target.value = JSON.stringify(tid) ?? "";
+        return notify("Take target is missing or ambiguous.");
+      }
+      tid = target;
       mode = "Take";
       break;
+    }
     case "film":
       film = v;
       mix = "";
@@ -861,6 +924,7 @@ document.onchange = (e) => {
 document.onsubmit = async (e) => {
   e.preventDefault();
   if (saving || loading || reviewReloadRequired) return;
+  if (feedbackDraft && e.target.id !== "feedback-editor") return;
   if (e.target.id === "section-editor") return submitSection();
   const op = e.target.id,
     d = Object.fromEntries(new FormData(e.target));
@@ -875,8 +939,11 @@ document.onsubmit = async (e) => {
       await load(d.project);
     } else if (op === "feedback-editor") {
       const draft = feedbackDraft;
-      if (!draft || !creativeNonblank.test(d.note)) throw Error("Enter feedback text.");
-      await save(draft.op, { ...d, shot: draft.shot, id: draft.id });
+      const note = d.note.replace(/^[\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/g, "");
+      if (!draft || !note || [...note].length > 4000) throw Error("Enter feedback text (up to 4000 characters).");
+      const op = e.submitter?.value === "correction" ? "correction" : "note";
+      if (op === "correction" && draft.id === null) throw Error("Correction requires a take target.");
+      if (!await save(op, {note, shot: draft.shot, id: draft.id}, draft)) return;
       feedbackDraft = null;
     }
     else if (op === "edit") {

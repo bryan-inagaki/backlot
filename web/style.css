@@ -600,3 +600,25 @@ dialog:has(.review-inspection) {
 .feedback-item .row { flex-wrap: wrap; }
 
 nav { flex-wrap: wrap; }
+
+.feedback-identity {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  color: var(--soft);
+  margin: 0 0 12px;
+}
+.feedback-identity strong { color: #f4f3ef; }
+dialog:has(#feedback-editor) {
+  max-height: 88vh;
+  overflow-y: auto;
+}
+
+/* Contain native select text overflow while allowing room for the focus outline. */
+.take-picker {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  padding: 4px;
+}
+#takes { display: block; width: 100%; min-width: 0; }
+.feedback-item small { overflow-wrap: anywhere; white-space: pre-wrap; }
