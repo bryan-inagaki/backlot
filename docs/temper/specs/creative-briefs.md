@@ -77,7 +77,7 @@ While saving, freeze the submitted editor and prevent dismissal, Cancel and in-a
 
 Use the existing local save route and shared #6 patch validation and persistence rules. Send only changed editable keys and the revision and project identity captured when editing began. Submit the entire ordered questions list only when changed. Keep the original concept and continuity save operation compatible. Do not send an unchanged oversized concept to save continuity. Keep project settings, media, notes, continuity and unrelated fields intact. Explicit next-action edits must survive creation of the first shot.
 
-Keep the loopback, origin, media masking and 65,536-byte JSON body protections. Measure the complete encoded request including its envelope. Refuse an oversized request without truncation and explain how to shorten or split it. Disable duplicate submission during save. Bound the wait for a response. On success update the displayed record and revision. Ignore responses for a different project or editing session. On validation failure, conflict, timeout or network error keep the draft available to copy and offer an explicit reload. For uncertain outcomes reread before retrying. Never silently retry or apply a stale draft to a newer revision. Manual refresh after external changes is sufficient.
+Keep the loopback, origin, media masking and 65,536-byte JSON body protections. Measure the complete encoded request including its envelope. Refuse an oversized request without truncation and explain how to shorten or split it. Disable duplicate submission during save. Bound the wait for a response. On success update the displayed record and revision. Ignore responses for a different project or editing session. On validation failure, conflict, timeout or network error keep the draft available to copy and offer an explicit reload. For uncertain outcomes reread before retrying. Never silently retry or apply a stale draft to a newer revision. For automatic updates and explicit draft reconciliation follow #21 below.
 
 ### Reading the film and reviewing open questions (PR #14 follow-up)
 
@@ -102,9 +102,9 @@ Below the opening, let populated material read in sequence from audience and int
 
 **May miss:**
 
-- Approvals, revision snapshots and review controls (#9), reference coverage tracking (#10), live synchronization, automatic merging and draft recovery after closing the browser.
+- Approvals, revision snapshots and review controls (#9), reference coverage tracking (#10), automatic merging and draft recovery after closing the browser.
 - Editing non-text legacy questions or saving one value larger than the request budget.
-- Structured creative proposals, embedded chat, automatic ranking, generated summaries and live updates from Codex.
+- Structured creative proposals, embedded chat, automatic ranking and generated summaries.
 
 ## Brief approval and revision history (#9)
 
@@ -151,7 +151,7 @@ Extend brief show with status, any warning and latest approval identifier. Docum
 **May miss:**
 
 - Restoring an old snapshot, tracking every draft edit, fine-grained text diffs, reviewer accounts, signatures and protection against deliberate file tampering.
-- Structured proposals (#15), storyboard approval (#5), automatic merging and live cross-session updates.
+- Structured proposals (#15), storyboard approval (#5), automatic merging.
 
 ## Project saves and activity since a revision (#18)
 
@@ -173,7 +173,7 @@ Exclude legacy history and new activity from browser project responses and media
 
 **May miss:**
 
-- Reconstructing older edits, full text diffs, manual file edits, feedback states, checkpoints, automatic refresh and take comparison.
+- Reconstructing older edits, full text diffs, manual file edits, feedback states, checkpoints and take comparison.
 
 ## Studio feedback inbox (#19)
 
@@ -223,7 +223,7 @@ For an unchosen preview offer a compact **Use in film** beside the preview ident
 
 Keep secondary actions in a compact contextual menu labeled with the take ID. Omit redundant actions like approving an approved take. Close it on target change. Avoid full-width action stacks. **Remove from film** clears only the current choice, leaving approval intact. **Reject** clears the choice only when rejecting that chosen take. **Restore** returns a rejected take to unreviewed without choosing it. Keep **Needs work** and standalone approval available separately with existing behavior. Explicitly label actions that will clear the choice. Retain the old approval-only and approved-only selection operations for compatibility.
 
-Offer immediate **Undo** for use, remove, reject and restore after confirmed success. Undo restores the exact preceding choice (including none) and affected review status in one new save, leaving the current preview alone. Offer it for at least five seconds unless another save starts, the project, shot or tab changes, or the page reloads. Only undo the latest eligible project edit at the same revision. Derive reversal from saved activity and verify the current state. Never trust a client-supplied prior state. No undo of feedback, Needs work, standalone approval, legacy decisions or Undo itself.
+Offer immediate **Undo** for use, remove, reject and restore after confirmed success. Undo restores the exact preceding choice (including none) and affected review status in one new save, leaving the current preview alone. Offer it for at least five seconds unless another save starts, the project, shot or tab changes, the page reloads or a newer revision arrives. Only undo the latest eligible project edit at the same revision. Derive reversal from saved activity and verify the current state. Never trust a client-supplied prior state. No undo of feedback, Needs work, standalone approval, legacy decisions or Undo itself.
 
 Use the existing protected save route, project lock and revision checks. Resolve exact unique IDs in the specified shot on the server. Refuse malformed or ambiguous targets, forged fields, invalid transitions and stale or duplicate writes without partial changes. Explain missing or ambiguous IDs in the studio and never silently choose another take. Guard pending requests, menu targets, feedback drafts and project switches. Show success and update the choice only after verifying the active project, the next revision, unique matching shot and take IDs, the expected resulting review status and the expected shot choice, including both restored values for Undo. On failure or uncertainty show recovery guidance and require a fresh read before retrying. Never automatically retry.
 
@@ -245,8 +245,27 @@ Use the current project and expected revision, existing lock and atomic writer. 
 
 Guard pending saves and project switches. On stale, failed or uncertain saves show an error, retain submitted text for recovery and require rereading before retrying an uncertain result. Never silently retry or show an unconfirmed transition as saved.
 
+### External project updates (#21)
+
+Use the [approved updates mock](../design/updates-v1/README.md) for new states. Keep the unified workspace. Omit the mock controls. Follow the open project automatically across all Studio tabs using #18 revisions and protected local reads. With a responsive local server, show saved changes within five seconds in a visible idle tab, including while playing or typing. Check promptly on return to the foreground. Bound reads including bodies to ten seconds, avoid overlapping checks and back off on failure. No background Codex, new service or writes from checking.
+
+Validate the complete public snapshot and requested project before applying it. Install data and revision together for the current opening only. Ignore obsolete successes and errors, including switching away and back, older reads crossing an explicit load or a write, and callbacks after dismissal. Equal revisions make no content changes. Never roll back on a lower revision. For a current read with invalid, wrong-project or regressed data, retain the last good view and drafts, show a warning and block writes and reconciliation until a valid same-project read at or above the last trusted revision. Keep explicit recovery locks independent. A failed switch resumes checks for the retained project. Never install background results during a save or project load. Check again after it settles. Keep existing expected revisions, response checks, explicit recovery and uncertain-save locks. A background read cannot confirm a save, clear a recovery warning or repeat a write.
+
+Apply changes in place. Preserve tab, working controls, scroll, focus, caret and selection, composition, active shot, expansion, grid mix, preset and temporary preview by stable identity. Keep the same playing or paused media element, source and transport state including position, rate and sound. This includes pre-vis and Film & sound. If an active source changes or disappears, identify the old playback as outdated or unavailable, keep already playing media undisturbed where possible, block decisions against it and require deliberate navigation to load different media. Never substitute another target. Keep the current valid question and open history context where possible. Refresh saved feedback, timing, brief and review state even after several missed saves.
+
+Mark newly attached takes **New** on the tile and take strip until individually previewed during this opening. Compare exact shot and take identities against the previous valid snapshot, including after reconnect. No badges on initial load or reorder alone. Give a brief accessible notice without stealing focus or moving the strip. Keep the film marker and tiles accurate if another client explicitly changes the choice. Arrival alone never changes choice, review, feedback, source or preview. Make a first attachment reachable without taking over the player. Show only validated source and correction links when supported by #22. Infer nothing from order or text.
+
+On revision advance invalidate stale Undo, decisions in open menus and pending approval confirmations. Cancel an in-progress pointer, touch or keyboard action if the revision, target or meaning changes between press and activation. Require a fresh action against the updated controls. Require inspecting the current submission again before approval. Preserve active and parked note and correction drafts on their original targets. A valid automatic reread can supply the latest decisions and feedback for ordinary stale drafts. Explain what changed if known, show the draft target and require **Continue on this take** before a separate save, even for an unrelated attachment. Preserve explicit recovery for failed or uncertain saves and copy or discard for unverifiable targets. Recheck after every further change.
+
+Keep an open brief section editable. Refresh untouched fields and retain local edits including deliberate clears, explicit next action and ordered questions. For any dirty section show that the project changed, block submission and require explicit continuation against the displayed revision. Show competing saved values beside affected drafts before saving. Treat the ordered list as one field. Let the filmmaker edit to combine, continue with their wording or use saved text with previous wording recoverable until save or explicit discard. Preserve legacy read-only fields. A clean editor adopts the refreshed values and revision together before the first edit. Once dirty, only explicit reconciliation updates its baseline. Treat active composition as a local edit. Save separately with a changed-fields patch. Further changes reopen reconciliation. Preserve discard protection and copyable text through conflicts and errors. Keep other open forms intact and bound to their opening project, target and revision. Block stale shot edits and additions with copyable input and guidance to reopen against the latest state.
+
+On disconnect show a compact accessible status and suspend project writes. Allow local review and drafting. Automatically check again while visible and on reconnect. Resume after a valid current read, even at equal revision, respecting recovery locks and draft checks. Never queue or replay edits. Keep loopback, host, origin, media, literal text, validation and privacy protections. No raw activity, private paths or new persistent draft storage.
+
 **Must do:**
 
+- Compare #21 against updates v1 on desktop and iPad. With two local clients and separate existing clips, attach C through the CLI while B plays and A remains in film. Verify timely visibility, markers, exact player continuity, presets, focus and scroll. Check paused media, first attachments, an explicit external choice and unavailable targets.
+- Exercise incoming notes, parked drafts and an open brief during attachments and competing saves. Verify text, caret, target, explicit reconciliation, repeated conflicts, prior wording recovery and separate revision-checked saves. Check first edits after a clean refresh, stale shot forms, updates during activation, Undo and approval inspection.
+- Test reconnect with unchanged and skipped revisions, foreground return, invalid reads blocking writes and reconciliation, late results, project switches, concurrent saves and uncertain recovery. Verify Feedback and Film & sound, local access protections and no implicit writes. Document automatic updates and recovery in README and correct manual refresh guidance in the Backlot skill.
 - Compare the unified workspace with v6 on desktop and iPad. Verify one ordered grid, two visible rows at reference sizes, direct switching, keyboard and touch, collapse and focus, scrolling, feedback links and draft recovery. Cover empty projects, long IDs, one and many takes, unavailable sources and a first attachment on reread. Preserve the mock-first workflow.
 - Check a disappeared saved board, a single unchosen take in Film picks and a stale draft on an unchosen preview during an in-app reread. Test My mix across browser reload, reorder, project changes and storage failure. Verify every preset and temporary inspection restores the mix, never silently fills gaps and never writes a project. Confirm only explicit decisions change film choices. Test mismatched responses, invalid choices and impossible activity including Undo across takes or intervening edits.
 - With A in film, preview B without a write, use B in one tap and reopen on B. Test returning to A, no choice, rejected and needs-work takes, standalone approval, remove, reject, restore and immediate Undo, including exact state and activity in fresh CLI reads.
@@ -259,7 +278,7 @@ Guard pending saves and project switches. On stale, failed or uncertain saves sh
 
 **May miss:**
 
-- Continuous sequence playback and audio timing are separate work. Multi-level or persistent Undo, editing or deleting feedback, assigning people, bulk actions, live updates (#21), replacement links and comparison (#22 and #15), and any media processing or automation.
+- Continuous sequence playback and audio timing are separate work. Exclude unsaved cross-client typing, edits outside the revision protocol, offline save queues and automatic merging. Multi-level or persistent Undo, editing or deleting feedback, assigning people, bulk actions, replacement links and comparison (#22 and #15), and any media processing or automation.
 
 ## Resume a project review (#20)
 
@@ -291,4 +310,4 @@ Document both commands and examples in README and the Backlot skill. In a fresh 
 
 **May miss:**
 
-- Per-person checkpoints, undo or reset, reconstructing missing history, background sessions, notifications, studio synchronization (#21), comparison (#22) and media operations.
+- Per-person checkpoints, undo or reset, reconstructing missing history, background sessions, notifications, comparison (#22) and media operations.
