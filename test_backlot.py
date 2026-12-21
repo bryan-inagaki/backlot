@@ -931,6 +931,49 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
         self.assertEqual(self.cli("review", "confirm", "test", "--through", "0").returncode, 0)
         self.assertEqual(b.load("test")["shots"], [legacy])
 
+    def test_review_rejects_invalid_project_containers(self):
+        project = b.load("test")
+        manifest = b.folder("test") / "project.json"
+        broken = [
+            dict(project, delivery=None), dict(project, audio=None),
+            dict(project, references=None), dict(project, exports=[None]),
+            dict(project, continuity=None),
+            dict(project, audio=dict(project["audio"], stems=None)),
+            dict(project, audio=dict(project["audio"], mixes=[None])),
+        ]
+        for key in ("delivery", "audio", "references", "exports", "continuity"):
+            broken.append({k: v for k, v in project.items() if k != key})
+        for record in broken:
+            with self.subTest(record=record):
+                b.store("test", record)
+                before = manifest.read_bytes()
+                for args in (("show", "test"), ("confirm", "test", "--through", "0")):
+                    result = self.cli("review", *args)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(b"Restore a valid project backup", result.stderr)
+                    self.assertEqual(manifest.read_bytes(), before)
+
+    def test_review_confirmation_interrupt(self):
+        # The ordinary CLI catches KeyboardInterrupt, so exercise its entry
+        # point dispatch with interruptions from locking and atomic persistence.
+        manifest = b.folder("test") / "project.json"
+        before = manifest.read_bytes()
+        argv = ["backlot.py", "review", "confirm", "test", "--through", "0"]
+        for owner, method in ((b.fcntl, "flock"), (b.os, "replace")):
+            with self.subTest(method=method):
+                output = io.StringIO()
+                with patch.object(sys, "argv", argv), patch.object(sys, "stdout", output), \
+                     patch.object(owner, method, side_effect=KeyboardInterrupt), \
+                     self.assertRaises(SystemExit) as interrupted:
+                    b.main()
+                self.assertIn("Reread the checkpoint", str(interrupted.exception.code))
+                self.assertNotEqual(interrupted.exception.code, 0)
+                self.assertEqual(output.getvalue(), "")
+                self.assertEqual(manifest.read_bytes(), before)
+        result = self.cli("review", "show", "test")
+        self.assertEqual(result.returncode, 0)
+        self.assertIsNone(json.loads(result.stdout)["reviewedThrough"])
+
     def test_competing_review_checkpoints_and_save(self):
         self.assertEqual(self.update(0, {"intent": "First"}).returncode, 0)
         script = ("import backlot as b; from pathlib import Path; import sys; "

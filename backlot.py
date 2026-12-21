@@ -244,7 +244,14 @@ def reviewed_through(p, activity):
 def review_snapshot(pid, p):
     error = "Invalid project record. Restore a valid project backup before continuing."
     require(isinstance(p, dict) and isinstance(p.get("title"), str)
-            and isinstance(p.get("shots"), list), error)
+            and isinstance(p.get("delivery"), dict)
+            and isinstance(p.get("audio"), dict)
+            and isinstance(p.get("continuity"), list), error)
+    for items in (p, p["audio"]):
+        keys = ("shots", "references", "exports") if items is p else ("stems", "mixes")
+        for key in keys:
+            require(isinstance(items.get(key), list)
+                    and all(isinstance(item, dict) for item in items[key]), error)
     for s in p["shots"]:
         require(isinstance(s, dict) and isinstance(s.get("id"), str)
                 and bool(s["id"].strip()) and isinstance(s.get("takes"), list)
@@ -1123,9 +1130,13 @@ def main():
     elif args.action == "review":
         if args.review_action == "show":
             record = review_snapshot(args.project, load(args.project))
+            print(json.dumps(record, ensure_ascii=False))
         else:
-            record = confirm_review(args.project, args.through)
-        print(json.dumps(record, ensure_ascii=False))
+            try:
+                record = confirm_review(args.project, args.through)
+                print(json.dumps(record, ensure_ascii=False))
+            except KeyboardInterrupt:
+                sys.exit("Review confirmation interrupted. Reread the checkpoint before retrying.")
     elif args.action == "brief":
         if args.brief_action == "show":
             p = load(args.project)
