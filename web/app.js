@@ -114,7 +114,7 @@ function validateProject(project, expectedId) {
       !textList(project.continuity) || !textList(project.openQuestions) ||
       !Object.values(sections).every(([, fields]) => Object.keys(fields).every(key =>
         key === "continuity" || key === "openQuestions" || typeof project[key] === "string")) ||
-      !project.shots.every(s => records(s.takes) && records(s.notes) && s.takes.every(t => ["approved","unreviewed","rejected","changes"].includes(t.status)))) {
+      !project.shots.every(s => records(s.takes) && records(s.notes))) {
     throw Error("Invalid project response. Reload before editing.");
   }
   if (project.project !== expectedId) throw Error("Unexpected project identity. Reload before retrying.");
@@ -146,7 +146,11 @@ function installProject(project, newProject) {
     } else {
       const previousShot = previous.p.shots[previous.index]?.id;
       const nextIndex = p.shots.findIndex(s => s.id === previousShot);
-      if (nextIndex !== -1) index = nextIndex;
+      if (nextIndex !== -1) {
+        index = nextIndex;
+        if (previous.tid === undefined && !previous.p.shots[previous.index].takes.length && current().takes.length)
+          tid = chosen(current())?.id;
+      }
       else { index = Math.max(0, Math.min(index,p.shots.length-1)); tid = chosen(current() || {takes:[]})?.id; mode = startingMode(current()); }
       render();
     }
@@ -400,14 +404,14 @@ function startingMode(s) {
 function shots() {
   const s = current();
   if (!s) return '<section class="empty"><h2>Build your shot list</h2>' + btn("add", "＋ First shot", "gold") + '</section>';
-  const t = find(s.takes, tid), selected = selectedTake(s);
+  const t = validTake(s, tid) ? find(s.takes, tid) : null, selected = selectedTake(s);
   const invalid = s.selected != null && !selected;
   const available = mode === "Take" && t && validTake(s, tid);
   const canDecide = available && !invalid && !reviewReloadRequired;
   const active = selected === t && !!selected;
   const start = p.shots.slice(0, index).reduce((a,b) => a+b.frames, p.bumpers?.head || 0);
   const display = mode === "Storyboard" ? (s.storyboard ? `<img src="${esc(s.storyboard)}" alt="Storyboard">` : "Storyboard unavailable") :
-    mode === "Previs" ? video(s.previs, s.storyboard) : t ? video(t.path, t.poster) : "No take attached";
+    mode === "Previs" ? video(s.previs, s.storyboard) : t ? video(t.path, t.poster) : s.takes.length || tid != null ? "Take context unavailable" : "No take attached";
   const more = canDecide && moreOpen ? `<div class="take-menu"><strong>${esc(identityLabel(t.id))}</strong>
     ${active ? btn("remove", "Remove from film") : ""}
     ${t.status === "rejected" ? btn("restore", "Restore") : btn("reject", active ? "Reject and remove from film" : "Reject")}
@@ -426,7 +430,7 @@ function shots() {
     ${invalid ? '<p role="alert">'+filmIdentity(s)+'</p>' : ""}
     ${s.takes.some(x => !validTake(s,x.id)) ? '<p role="alert">Some take IDs are missing or ambiguous.</p>' : ""}
     <div class="row take-now">${mode === "Take" && t ? `<strong>${esc(identityLabel(t.id))}</strong><span class="${active ? "film-badge" : "preview-badge"}">${active?"✓ In film":"Preview"}</span>
-    <small>${t.status === "changes" ? "Needs work" : esc(t.status)} · ${+Number(t.seconds).toFixed(2)}s ${Math.round(t.seconds*p.delivery.fps)!==s.frames?"· Timing differs":""}</small>` : ""}
+    <small>${t.status === "changes" ? "Needs work" : esc(t.status)} · ${+Number(t.seconds).toFixed(2)}s ${Math.round(t.seconds*p.delivery.fps)!==s.frames?"· Timing differs":""}</small>` : mode === "Take" && (tid != null || s.takes.length) ? `<strong>${esc(identityLabel(tid))}</strong><span class="preview-badge">Context unavailable</span>` : ""}
     <div class="row decision-actions">${canDecide && !active ? '<button data-a="use" class="gold" data-media-required disabled>'+ (t.status==="rejected"?"Restore & use in film":"Use in film")+'</button>' : ""}
     ${canDecide ? btn("more","More") : ""}</div></div>${more}
     <div class="row spread shot-context"><span>${selected ? mode === "Take" && active ? "" : `<button class="film-shortcut" data-a="chosen">✓ In film · ${esc(identityLabel(selected.id))}</button>` : invalid ? "" : "No take in film"}</span><small>${clock(start)} – ${clock(start+s.frames)}</small></div>
@@ -500,8 +504,15 @@ function decisionBaseline(s) {
 }
 function sameDecisions(s, draft) {
   const baseline = decisionBaseline(s);
-  return baseline.selected === draft.selected &&
-    JSON.stringify(baseline.reviews) === JSON.stringify(draft.reviews);
+  const equal = (left,right) => {
+    if (left === right) return true;
+    if (!left || !right || typeof left !== "object" || typeof right !== "object" ||
+        Array.isArray(left) !== Array.isArray(right)) return false;
+    const keys = Object.keys(left);
+    return keys.length === Object.keys(right).length &&
+      keys.every(key => Object.hasOwn(right,key) && equal(left[key],right[key]));
+  };
+  return equal(baseline.selected,draft.selected) && equal(baseline.reviews,draft.reviews);
 }
 function newDraft(s, id, text) {
   return {project: pid, revision:p.revision, shot:s.id, id, text,

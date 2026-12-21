@@ -505,6 +505,7 @@ const context = vm.createContext({document, window:{}, project, AbortController,
       const updated=structuredClone(project);
       if (failure === "wrong-project") updated.project="other";
       if (failure === "decision-mismatch") updated.shots.find(x=>x.id===data.shot).takes[0].status="rejected";
+      if (failure === "choice-mismatch") updated.shots.find(x=>x.id===data.shot).selected={legacy:["different"]};
       return updated;
     }};
   },
@@ -750,6 +751,59 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
       project.revision++;
       await click({a:"reload"});
       if (current()?.id!==single.id || !$("main").innerHTML.includes("Notes on solo")) throw Error("External first shot hidden");
+      project.shots[0].takes=[];
+      project.revision++;
+      await click({a:"reload"});
+      await click({a:"tab0"});
+      if (tid!=="solo" || !$("main").innerHTML.includes("Take context unavailable")) throw Error("Vanished preview silently retargeted");
+      await click({a:"reload"});
+      project.shots.push({...single,id:"empty",takes:[],selected:null,storyboard:"/board.jpg"});
+      project.revision++;
+      await click({a:"reload"});
+      await click({a:"jump1"});
+      if (tid!==undefined || mode!=="Storyboard") throw Error("Empty shot remembers another take");
+      project.shots[1].takes=[{id:"first",status:"unreviewed",path:"/first.mp4",seconds:1}];
+      project.revision++;
+      await click({a:"reload"});
+      if (mode!=="Storyboard") throw Error("Attachment changed reference view");
+      await click({a:"Take"});
+      if (tid!=="first" || !$("main").innerHTML.includes("Notes on first") || !currentPlayer()) throw Error("First attached take unreachable");
+      project.shots[1].takes=[
+        {id:"duplicate",status:"approved",path:"/wrong.mp4",seconds:1},
+        {id:"unique",status:"approved",path:"/right.mp4",seconds:1},
+        {id:"duplicate",status:"unreviewed",path:"/duplicate.mp4",seconds:1}];
+      project.revision++;
+      await click({a:"reload"});
+      await click({a:"jump0"});
+      await click({a:"jump1"});
+      if (tid!=="duplicate" || currentPlayer() || !$("main").innerHTML.includes("Take context unavailable")) throw Error("Ambiguous default displayed another take");
+      await click({a:"preview",take:JSON.stringify("unique")});
+      if (!currentPlayer() || !$("main").innerHTML.includes("/right.mp4")) throw Error("Unique take unavailable");
+      for (const status of [undefined,"legacy-review"]) {
+        project.shots[1].takes=[
+          {id:"legacy",status,path:"/legacy.mp4",seconds:1},
+          {id:"unique",status:"approved",path:"/right.mp4",seconds:1}];
+        project.shots[1].selected="legacy";
+        project.revision++;
+        await click({a:"reload"});
+        if (p.revision!==project.revision || !$("main").innerHTML.includes("Invalid choice") ||
+            $("main").innerHTML.includes('data-a="use"')) throw Error("Malformed legacy status blocked project or enabled decisions");
+      }
+      project.shots[1].selected={legacy:["choice",{id:"legacy"}]};
+      project.revision++;
+      await click({a:"reload"});
+      const baseline=p.revision;
+      type("Legacy invalid choice note");
+      await submit();
+      if (reviewReloadRequired || activeDraft() || p.revision!==baseline+1 ||
+          current().notes.at(-1).text!=="Legacy invalid choice note") throw Error("Unchanged malformed choice prevented feedback confirmation");
+      type("Different malformed choice note");
+      const confirmed=p;
+      setFailure("choice-mismatch");
+      await submit();
+      if (p!==confirmed || !reviewReloadRequired || activeDraft().text!=="Different malformed choice note")
+        throw Error("Changed malformed choice was accepted");
+
 
 
     })()
@@ -1502,6 +1556,7 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
       await load("invalid");
       if (p !== oldProject || pid !== "fast" || tab !== 2 || !editor || fields.brief.value !== "load draft")
         throw Error("invalid project load lost previous selection or editor");
+      failRender();
       await load("render-error");
       if (p !== oldProject || pid !== "fast" || tab !== 2 || !editor || fields.brief.value !== "load draft")
         throw Error("render failure lost previous selection or editor");
