@@ -587,6 +587,13 @@ dialog:has(.review-inspection) {
   overflow-y: auto;
 }
 
+.shot-feedback-actions { flex-wrap: wrap; }
+.shot-feedback-actions button {
+  flex: 1 1 auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
 .feedback-group { margin-block: 1rem; }
 .feedback-item { border-top: 1px solid var(--line, #444); padding-block: .8rem; }
 .feedback-item p { white-space: pre-wrap; overflow-wrap: anywhere; }
