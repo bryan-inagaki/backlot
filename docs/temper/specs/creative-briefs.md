@@ -181,7 +181,15 @@ Extend #18 so the filmmaker can review one project's outstanding work offline. D
 
 ### Capture and review
 
-Keep ordinary notes as observations with no workflow state. In Shots, allow a note on the whole shot even with a take displayed, or on the displayed take. Offer a distinct correction request for the displayed take. Show the target before saving. Require nonblank text using existing note limits for notes and corrections. A correction does not change take review or selection. Do not carry draft text to a different target without an explicit choice.
+#### Feedback on the viewed take (#26)
+
+In Shots replace the three capture buttons with **Add feedback**. Beside the player and in the editor show the shot ID, **Viewing** (the exact take ID, Storyboard, Previs or no take) and **Selected** (the selected take ID or explicitly none). Preserve case and make long IDs readable. Keep the viewed take after a successful save.
+
+Let the filmmaker write first. For a viewed take, **Save note** records an observation without workflow state and **Request correction** opens tracked work. Both default to the viewed take. Keep a secondary, explicit whole-shot option inside the same editor even for shots with only takes. Choosing it preserves the text, clearly changes the target to the same shot without a take and offers only Save note. Returning to take scope restores the original take. In Storyboard, Previs or an empty take view, clearly offer only a shot-wide note, ignoring any remembered take. Block missing or ambiguous intended targets with an explanation. Require nonblank text within existing limits. Neither action changes review or selection. Keep **Needs work** separate.
+
+Bind the draft to its opening project, revision, shot and optional take. Guard navigation and duplicate submissions while editing or saving. Never redirect or silently discard text on a view change, attachment, stale revision or failed, timed-out or unexpected response. Retain text for copying and explain recovery. Require explicit discard before losing unsaved text on cancel or studio navigation, keeping it if reload fails. Clear only when the response advances the revision by one and confirms a new entry on the exact target with the submitted trimmed text. For notes require one additional matching observation compared with the opening count, even for repeated text. For corrections require the new revision’s open correction. Keep existing local access protections and treat text only as data.
+
+#### Inbox and review actions
 
 Each explicit Needs work save keeps existing review behavior, including clearing that take's selection, and creates an open flag in the same commit if the shot and take have no unresolved flag. Show a clear label without requiring a note. Keep at most one unresolved flag per shot and take. Repeating Needs work preserves an existing open or deferred flag and its state. After resolution a new explicit flag creates a distinct item. Text corrections remain independent even on the same take.
 
@@ -199,6 +207,8 @@ Guard pending saves and project switches. On stale, failed or uncertain saves sh
 
 **Must do:**
 
+- With A selected and B viewed, save a note and request a correction on B. Verify both labels, unchanged decisions, exact Feedback navigation and activity after reload. Cover no selection and shot-only capture, explicit whole-shot scope with a take viewed and repeated identical text.
+- Test draft protection across view and project changes, concurrent attachment, failed saves and recovery. Check the capture flow with local fixtures at portrait and landscape iPad widths, including long IDs and reachable controls.
 - Exercise a shot observation, a take correction and Needs work on another take. Find both open items together, navigate to the originals after reordering, defer one and resolve the other. Reload and verify original content, IDs, states and activity.
 - Test repeated flags, independent corrections, reopening and explicit resolution. Verify reads, take changes and replacement attachments preserve feedback, and transitions preserve review and selection.
 - Cover studio controls and shared saves with local fixtures, legacy records, hostile text, malformed data, stale and failed saves. Pass the existing suite and document usage.
