@@ -1,4 +1,6 @@
-# Studio v5 · review the film in shot order
+# Studio v5 · historical reference
+
+The [unified v6 workspace](../unified-v6/README.md) supersedes this layout, checklist and proposed scope. Use v6 for PR #29. The material below documents the previous design.
 
 [Owning requirements](../../specs/creative-briefs.md#feedback-on-the-viewed-take-26) · [Layout](web/index.html.txt) · [Appearance](web/style.css.txt) · [Interaction](web/app.js.txt)
 
