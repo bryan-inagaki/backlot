@@ -187,9 +187,12 @@ including unchanged saves. Approval snapshots are available through
 
 ### Feedback inbox
 
-In Shots, choose **Shot observation** or **Take observation** to save a note
-on the visible target. Choose **Request correction** to record tracked work
-on the displayed take. Saving **Needs work** also opens a flag for that take,
+In Shots, check **Viewing** and **Selected** beside the player, then choose
+**Add feedback** and write your text. **Save note** records an observation and
+**Request correction** opens tracked work on the viewed take. Choose
+**Note for whole shot instead** to save a shot-wide note, or return to the
+viewed take without losing your text. Storyboard, Previs and empty take views
+offer shot-wide notes. Saving **Needs work** separately opens a flag for that take,
 unless it already has an unresolved flag.
 
 Open **Feedback** to review open, deferred and resolved work alongside

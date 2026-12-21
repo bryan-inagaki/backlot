@@ -421,7 +421,7 @@ class Brief(unittest.TestCase):
 const fs = require("node:fs"), vm = require("node:vm");
 const project = JSON.parse(fs.readFileSync(0, "utf8"));
 const nodes = new Map(), requests = [];
-let draft = "", failure = "", alertText = "";
+let draft = "", failure = "", alertText = "", allowDiscard = true, releaseSave;
 const dialog = {
   open: false,
   set innerHTML(html) { this.html = html; draft = ""; },
@@ -436,21 +436,26 @@ const document = {
 };
 const context = vm.createContext({document, window:{}, project, AbortController,
   requests, setDraft: value => { draft = value; }, setFailure: value => { failure = value; },
-  confirm: () => true,
+  confirm: () => allowDiscard, setDiscard: value => { allowDiscard = value; },
+  releasePending: () => releaseSave(),
   draftText: () => draft, alertText: () => alertText,
   FormData: class { constructor() { return [["note", draft]]; } },
   alert: message => { alertText = message; },
   fetch: async (url, options) => {
+    if (url !== "/save" && failure === "load") throw Error("Load failed");
     if (url !== "/save") return {ok:true, json:async () =>
       url === "/projects" ? [{id:"test",title:"Test"}] : structuredClone(project)};
     const data = JSON.parse(options.body);
     requests.push(data);
+    if (failure === "pending") await new Promise(resolve => { releaseSave = resolve; });
     if (failure === "network") throw Error("Connection lost");
     if (failure === "stale") return {ok:false, json:async () => ({error:"Project changed. Reread or refresh before saving."})};
     if (data.revision !== project.revision || data.project !== "test") throw Error("Wrong save identity");
     const shot = project.shots.find(x => x.id === data.shot);
     const revision = ++project.revision;
-    if (data.op === "note") shot.notes.push({text:data.note,take:data.id});
+    if (data.op === "note") {
+      if (failure !== "mismatch") shot.notes.push({text:data.note,take:data.id});
+    }
     else if (data.op === "correction") project.feedback.push({id:revision,createdRevision:revision,
       kind:"correction",text:data.note,shot:data.shot,take:data.id,state:"open"});
     else if (data.op === "feedbackTransition") {
@@ -473,18 +478,26 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
       await click({a:"feedback-context",shot:JSON.stringify("09"),take:JSON.stringify("b")});
       if (tab !== 0 || current().id !== "09" || tid !== "b") throw Error("Wrong context");
       const controls = $("main").innerHTML;
-      if (!controls.includes("Shot observation") || !controls.includes("Take observation") ||
-          !controls.includes("Request correction")) throw Error("Missing capture controls");
-      const submit = () => document.onsubmit({preventDefault(){}, target:{id:"feedback-editor"}});
-      await click({a:"note-shot"});
-      if (!feedbackDraft || feedbackDraft.id !== null || !$("dialog").html.includes("Shot 09")) throw Error("Wrong shot draft");
+      if (!controls.includes("Add feedback") || !controls.includes("Viewing <strong>b") ||
+          !controls.includes("Selected <strong>a") || controls.includes("Request correction")) throw Error("Missing capture controls");
+      const submit = (value = "note") => document.onsubmit({preventDefault(){}, target:{id:"feedback-editor"}, submitter:{value}});
+      await click({a:"add-feedback"});
+      setDraft("Whole shot");
+      await click({a:"feedback-scope"});
+      if (draftText() !== "Whole shot" || !$("#feedback-correction").hidden) throw Error("Scope change lost text");
+      await click({a:"feedback-scope"});
+      if (feedbackDraft.id !== "b" || $("#feedback-correction").hidden) throw Error("Take scope not restored");
+      await click({a:"feedback-scope"});
+      if (!feedbackDraft || feedbackDraft.id !== null || !$("dialog").html.includes("Shot <strong>09")) throw Error("Wrong shot draft");
       setDraft("Whole shot");
       await submit();
       if (requests[0].op !== "note" || requests[0].shot !== "09" || requests[0].id !== null ||
           requests[0].note !== "Whole shot" || $("dialog").open) throw Error("Wrong shot note save");
-      await click({a:"correction"});
+      await click({a:"add-feedback"});
       setDraft("Fix this take");
-      await submit();
+      await submit("correction");
+      if (tid !== "b" || current().selected !== "a" || current().takes[1].status !== "changes")
+        throw Error("Feedback changed review or viewed take");
       if (requests[1].op !== "correction" || requests[1].shot !== "09" || requests[1].id !== "b" ||
           requests[1].note !== "Fix this take" || p.feedback.at(-1).text !== "Fix this take")
         throw Error("Wrong correction save");
@@ -492,10 +505,10 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
       if (requests[2].op !== "feedbackTransition" || requests[2].item !== 4 ||
           requests[2].action !== "defer" || "shot" in requests[2] ||
           p.feedback.at(-1).state !== "deferred") throw Error("Wrong transition");
-      await click({a:"correction"});
+      await click({a:"add-feedback"});
       setDraft("Recoverable draft");
       setFailure("stale");
-      await submit();
+      await submit("correction");
       if (!reviewReloadRequired || !feedbackDraft || !$("dialog").open || !$("#feedback-submit").disabled ||
           draftText() !== "Recoverable draft" || !$("#feedback-error").textContent.includes("Project changed") ||
           !alertText().includes("Project changed") || p.revision !== 5)
@@ -506,7 +519,7 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
       await click({a:"reload"});
       if (reviewReloadRequired || feedbackDraft || $("dialog").open) throw Error("Reload did not clear recovery state");
       await click({a:"feedback-context",shot:JSON.stringify("09"),take:JSON.stringify("b")});
-      await click({a:"note-take"});
+      await click({a:"add-feedback"});
       setDraft("Network draft");
       setFailure("network");
       await submit();
@@ -529,9 +542,79 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
       await click({a:"feedback-context",shot:decodeAttribute(attrs[1]),take:decodeAttribute(attrs[2])});
       if (tid !== cr) throw Error("Legacy context navigated to another take");
       legacy.takes.push({...legacy.takes.at(-2)});
-      await click({a:"correction"});
+      await click({a:"add-feedback"});
       if ($("dialog").open || !$("output").textContent.includes("ambiguous"))
         throw Error("Ambiguous correction target was not explained");
+      legacy.takes.pop();
+      await click({a:"feedback-context",shot:JSON.stringify("09"),take:JSON.stringify("b")});
+      // Saving twice with identical text must add two observations on the viewed take.
+      for (let i = 0; i < 2; i++) {
+        await click({a:"add-feedback"});
+        setDraft("  Same note  ");
+        await submit();
+        if (feedbackDraft || tid !== "b" || current().notes.filter(n => n.text === "Same note" && n.take === "b").length !== i + 1)
+          throw Error("Repeated note was not confirmed");
+      }
+      await click({a:"add-feedback"});
+      setDraft("Same note");
+      setFailure("mismatch");
+      await submit();
+      if (!feedbackDraft || !reviewReloadRequired || draftText() !== "Same note")
+        throw Error("Existing observation falsely confirmed save");
+      setFailure("load");
+      await click({a:"reload"});
+      if (!feedbackDraft || draftText() !== "Same note") throw Error("Failed reload lost draft");
+      setFailure("");
+      setDiscard(false);
+      await click({a:"reload"});
+      if (!feedbackDraft || draftText() !== "Same note") throw Error("Declined reload lost draft");
+      setDiscard(true);
+      await click({a:"reload"});
+      await click({a:"feedback-context",shot:JSON.stringify("09"),take:JSON.stringify("b")});
+      for (const view of ["Storyboard", "Previs"]) {
+        await click({a:view});
+        await click({a:"add-feedback"});
+        if (feedbackDraft.id !== null || !$("#feedback-correction").hidden || !$("#feedback-scope").hidden)
+          throw Error("Non-take view remembered a take");
+        await click({a:"cancel"});
+      }
+      await click({a:"Take"});
+      current().selected = null;
+      await click({a:"add-feedback"});
+      if (feedbackDraft.id !== "b" || !$("dialog").html.includes("Selected <strong>None"))
+        throw Error("No selected take capture failed");
+      setDraft("Pending");
+      await click({a:"jump0"});
+      document.onchange({target:{id:"takes",value:JSON.stringify("a")}});
+      if (tid !== "b" || current().id !== "09" || draftText() !== "Pending") throw Error("Editing draft navigation changed target");
+      setFailure("pending");
+      const pending = submit();
+      const sent = requests.length;
+      await submit();
+      await click({a:"cancel"});
+      await document.onchange({target:{id:"projects",value:"other"}});
+      if (requests.length !== sent || !feedbackDraft || pid !== "test")
+        throw Error("Pending save was not protected");
+      releasePending();
+      await pending;
+      if (feedbackDraft || tid !== "b") throw Error("Confirmed pending save did not close");
+      await click({a:"jump0"});
+      await click({a:"add-feedback"});
+      if (feedbackDraft.id !== null || !$("#feedback-correction").hidden ||
+          !$("dialog").html.includes("Viewing <strong>No take"))
+        throw Error("Empty take view did not offer shot note");
+      await click({a:"cancel"});
+      await click({a:"feedback-context",shot:JSON.stringify("09"),take:JSON.stringify("b")});
+      await click({a:"add-feedback"});
+      setDraft("Concurrent attachment draft");
+      project.shots[1].takes.push({...project.shots[1].takes[0], id:"attached"});
+      project.revision++;
+      await submit();
+      if (!feedbackDraft || !reviewReloadRequired || draftText() !== "Concurrent attachment draft")
+        throw Error("Concurrent project update lost draft");
+      setDiscard(false);
+      await document.onchange({target:{id:"projects",value:"other"}});
+      if (!feedbackDraft || tid !== "b") throw Error("Declined project switch discarded draft");
     })()
   `, context);
 })().catch(error => { console.error(error); process.exitCode = 1; });
