@@ -541,6 +541,56 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
         .replaceAll("&quot;", '"').replaceAll("&amp;", "&");
       await click({a:"feedback-context",shot:decodeAttribute(attrs[1]),take:decodeAttribute(attrs[2])});
       if (tid !== cr) throw Error("Legacy context navigated to another take");
+      const slash = "legacy" + String.fromCharCode(92) + "n";
+      const supplementary = "legacy" + String.fromCodePoint(0xe0001);
+      const escapedSupplementary = '"' + "legacy" + String.fromCharCode(92) + "udb40" +
+        String.fromCharCode(92) + "udc01" + '"';
+      legacy.takes.push({...legacy.takes[0],id:slash}, {...legacy.takes[0],id:supplementary});
+      legacy.selected = lf;
+      render();
+      const controlsWithLegacyIds = $("main").innerHTML;
+      if (!controlsWithLegacyIds.includes("Viewing <strong>" + esc(JSON.stringify(cr))) ||
+          !controlsWithLegacyIds.includes("Selected <strong>" + esc(JSON.stringify(lf))) ||
+          !controlsWithLegacyIds.includes(esc(JSON.stringify(slash)) + " · ") ||
+          !controlsWithLegacyIds.includes(esc(JSON.stringify(cr)) + " · ") ||
+          !controlsWithLegacyIds.includes(esc(JSON.stringify(lf)) + " · ") ||
+          !controlsWithLegacyIds.includes(esc(escapedSupplementary) + " · "))
+        throw Error("Control-character and backslash IDs were not distinguished");
+      await click({a:"add-feedback"});
+      if (!$("dialog").html.includes("Viewing <strong>" + esc(JSON.stringify(cr))) ||
+          $("#feedback-target").textContent !== "Target: Take " + JSON.stringify(cr))
+        throw Error("Editor failed to distinguish unusual ID");
+      await click({a:"cancel"});
+      legacy.selected = "a";
+      legacy.takes.splice(-2);
+      legacy.takes.push({...legacy.takes[0],id:null}, {...legacy.takes[0],id:undefined});
+      for (const value of ["", "null", JSON.stringify("missing")]) {
+        const picker = {id:"takes",value};
+        document.onchange({target:picker});
+        if (tid !== cr || picker.value !== JSON.stringify(cr) ||
+            !$("output").textContent.includes("missing"))
+          throw Error("Invalid picker ID was not rejected and restored");
+      }
+      await click({a:"jump0"});
+      const emptyShot = current();
+      for (const id of [undefined, null]) {
+        emptyShot.takes = [{...legacy.takes[0], id}];
+        jump(0);
+        await click({a:"add-feedback"});
+        if (feedbackDraft || $("dialog").open || !$("output").textContent.includes("missing") ||
+            !$("main").innerHTML.includes("Viewing <strong>[Missing ID]") ||
+            !$("main").innerHTML.includes("Selected <strong>None") ||
+            $("main").innerHTML.includes("✓ Selected"))
+          throw Error("Viewed take with missing ID allowed shot-wide note");
+        await click({a:"Storyboard"});
+        await click({a:"add-feedback"});
+        if (!feedbackDraft || feedbackDraft.id !== null) throw Error("Storyboard should ignore malformed remembered take");
+        await click({a:"cancel"});
+      }
+      emptyShot.takes = [];
+      legacy.takes.splice(-2);
+      await click({a:"feedback-context",shot:JSON.stringify("09"),take:JSON.stringify(cr)});
+
       legacy.takes.push({...legacy.takes.at(-2)});
       await click({a:"add-feedback"});
       if ($("dialog").open || !$("output").textContent.includes("ambiguous"))

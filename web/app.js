@@ -332,7 +332,7 @@ function shots() {
  <aside><div class="row spread"><b>SHOT ${esc(s.id)}　/　${duration(s.frames)}</b>${btn("edit", "Edit plan", "plain")}</div><h2>${esc(s.title)}</h2>
  ${
    t && mode === "Take"
-     ? `<div class="row"><div class="take-picker"><select id="takes" aria-label="Take">${options(s.takes.map(x => ({...x, id: JSON.stringify(x.id), label: (s.selected === x.id ? "✓ " : "") + x.id + " · " + x.status})), JSON.stringify(tid))}</select></div>${s.selected === tid ? '<span class="good">✓ Selected</span>' : t.status === "approved" ? btn("select", "Select", "gold") : ""}</div>
+     ? `<div class="row"><div class="take-picker"><select id="takes" aria-label="Take">${options(s.takes.map(x => ({...x, id: JSON.stringify(x.id) ?? "", label: (s.selected != null && s.selected === x.id ? "✓ " : "") + identityLabel(x.id) + " · " + x.status})), JSON.stringify(tid) ?? "")}</select></div>${s.selected != null && s.selected === tid ? '<span class="good">✓ Selected</span>' : t.status === "approved" ? btn("select", "Select", "gold") : ""}</div>
  <p>${t.width} × ${t.height}　 ·　 ${+t.seconds.toFixed(2)}s ${Math.round(t.seconds * p.delivery.fps) !== s.frames ? " · Timing differs" : ""}</p>
  <div class="row actions">${[
    ["approved", "Approve"],
@@ -379,7 +379,7 @@ function feedbackGroups(shot) {
         x.kind === "flag" && x.state !== "resolved" && x.shot === item.shot && x.take === item.take);
       const actions = {open: ["defer", "resolve"], deferred: ["resolve", "reopen"], resolved: blocked ? [] : ["reopen"]};
       return '<article class="feedback-item"><small>Shot ' + esc(item.shot) +
-        (item.take == null ? "" : " · Take " + esc(item.take || "[unknown]")) +
+        (item.take == null ? "" : " · Take " + esc(identityLabel(item.take))) +
         (item.state ? " · " + (item.kind === "flag" ? "Flag" : "Correction") + " · " + esc(item.state) : "") + '</small><p>' + esc(item.text) + '</p><div class="row">' +
         (available ? '<button data-a="feedback-context"' + attrs + '>Open in Shots</button>' : '<small>Context unavailable</small>') +
         (actions[item.state] || []).map(action => '<button data-a="feedback-' + action +
@@ -390,15 +390,22 @@ function feedbackGroups(shot) {
 function feedback() {
   return '<h2>Feedback</h2>' + feedbackGroups();
 }
+function identityLabel(id) {
+  if (typeof id !== "string" || !id.trim()) return "[Missing ID]";
+  const unusual = /[\p{Cc}\p{Cf}\u2028\u2029"\\]/u;
+  if (!unusual.test(id)) return id;
+  return JSON.stringify(id).replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, char =>
+    char.split("").map(unit => "\\u" + unit.charCodeAt(0).toString(16).padStart(4, "0")).join(""));
+}
 function feedbackIdentity(s, viewing, take) {
-  return '<div class="feedback-identity"><div>Shot <strong>' + esc(s.id) +
+  return '<div class="feedback-identity"><div>Shot <strong>' + esc(identityLabel(s.id)) +
     '</strong></div><div>Viewing <strong>' +
-    esc(viewing === "Take" ? take ?? "No take" : viewing) +
-    '</strong></div><div>Selected <strong>' + esc(s.selected ?? "None") + '</strong></div></div>';
+    esc(viewing === "Take" ? (find(s.takes, take) || take != null ? identityLabel(take) : "No take") : viewing) +
+    '</strong></div><div>Selected <strong>' + esc(s.selected == null ? "None" : identityLabel(s.selected)) + '</strong></div></div>';
 }
 function updateFeedbackScope() {
   const draft = feedbackDraft;
-  $("#feedback-target").textContent = draft.id === null ? "Target: Whole shot" : "Target: Take " + draft.id;
+  $("#feedback-target").textContent = draft.id === null ? "Target: Whole shot" : "Target: Take " + identityLabel(draft.id);
   $("#feedback-correction").hidden = draft.id === null;
   $("#feedback-scope").hidden = draft.take === null;
   $("#feedback-scope").textContent = draft.id === null ? "Return to viewed take" : "Note for whole shot instead";
@@ -406,7 +413,8 @@ function updateFeedbackScope() {
 function feedbackModal() {
   if (reviewReloadRequired || feedbackDraft) return;
   const s = current(), shot = s?.id, take = mode === "Take" ? tid ?? null : null;
-  if (!context(p, shot, take)) return notify("Feedback target is missing or ambiguous.");
+  if ((mode === "Take" && take === null && find(s?.takes || [], tid)) ||
+      !context(p, shot, take)) return notify("Feedback target is missing or ambiguous.");
   feedbackDraft = {project: pid, revision: p.revision, shot, take, id: take,
     notes: s.notes.map(n => ({...n}))};
   $("dialog").innerHTML = '<form id="feedback-editor"><h2>Add feedback</h2>' +
@@ -884,16 +892,23 @@ document.onchange = (e) => {
   if (saving) { if (e.target.id === "projects") e.target.value = pid; return; }
   if (loading && e.target.id !== "projects") return;
   if (feedbackDraft && e.target.id !== "projects") {
-    if (e.target.id === "takes") e.target.value = JSON.stringify(tid);
+    if (e.target.id === "takes") e.target.value = JSON.stringify(tid) ?? "";
     return;
   }
   switch (e.target.id) {
     case "projects":
       return load(v);
-    case "takes":
-      tid = JSON.parse(v);
+    case "takes": {
+      let target;
+      try { target = JSON.parse(v); } catch {}
+      if (typeof target !== "string" || !context(p, current()?.id, target)) {
+        e.target.value = JSON.stringify(tid) ?? "";
+        return notify("Take target is missing or ambiguous.");
+      }
+      tid = target;
       mode = "Take";
       break;
+    }
     case "film":
       film = v;
       mix = "";
