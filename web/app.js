@@ -15,6 +15,7 @@ let p,
   expanded = false,
   preset = "Mix",
   sourcePreferences = new Map(),
+  preferenceSessions = new Map(),
   preferenceStorageFailed = false,
   unavailableShot,
   film,
@@ -345,6 +346,12 @@ const sourceModes = ["Storyboard", "Previs", "Take"];
 const sourceLabels = {Storyboard:"Storyboard", Previs:"Pre-vis", Take:"Film pick"};
 const preferenceKey = () => "backlot.shot-sources." + pid;
 function readPreferences() {
+  const session = preferenceSessions.get(pid);
+  if (session) {
+    sourcePreferences = session.preferences;
+    preferenceStorageFailed = session.failed;
+    return;
+  }
   sourcePreferences = new Map();
   preferenceStorageFailed = false;
   try {
@@ -356,12 +363,16 @@ function readPreferences() {
           sourceModes.includes(entry[1])) sourcePreferences.set(...entry);
     }
   } catch (_) { preferenceStorageFailed = true; }
+  finally { preferenceSessions.set(pid, {preferences:sourcePreferences, failed:preferenceStorageFailed}); }
 }
 function setPreference(s, source) {
   if (preset !== "Mix" || !context(p,s?.id,null) || !sourceModes.includes(source)) return;
   sourcePreferences.set(s.id,source);
-  try { localStorage.setItem(preferenceKey(),JSON.stringify([...sourcePreferences].filter(([id]) => context(p,id,null)))); }
-  catch (_) { preferenceStorageFailed = true; }
+  try {
+    localStorage.setItem(preferenceKey(),JSON.stringify([...sourcePreferences].filter(([id]) => context(p,id,null))));
+    preferenceStorageFailed = false;
+  } catch (_) { preferenceStorageFailed = true; }
+  preferenceSessions.set(pid, {preferences:sourcePreferences, failed:preferenceStorageFailed});
 }
 function tileSource(s) {
   if (preset !== "Mix") return preset === "Boards" ? "Storyboard" : preset;
@@ -1240,8 +1251,9 @@ $("dialog").oncancel = (e) => {
 };
 document.onkeydown = e => {
   if (saving || loading || tab !== 0 || !expanded || e.altKey || e.ctrlKey || e.shiftKey || e.metaKey || $("dialog").open) return;
+  if (e.target.closest?.("input,textarea,select,video,audio,[contenteditable],dialog")) return;
   if (e.key === "Escape" && moreOpen) { e.preventDefault(); moreOpen=false; render(); return; }
-  if (e.target.closest?.("input,textarea,select,video,audio,[contenteditable],dialog,.take-menu")) return;
+  if (e.target.closest?.(".take-menu")) return;
   if (e.key === "Escape") { e.preventDefault(); collapse(); }
   else if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); jump(index+(e.key==="ArrowRight"?1:-1)); }
 };

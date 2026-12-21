@@ -461,8 +461,13 @@ const document = {
   createTextNode(text){return text;}
 };
 const storage = new Map();
+let storageFailure = "";
 const context = vm.createContext({document, window:{}, project, AbortController,
-  localStorage: {getItem:key=>storage.get(key),setItem:(key,value)=>storage.set(key,value)},
+  setStorageFailure: value=>{storageFailure=value;},
+  localStorage: {
+    getItem:key=>{if(storageFailure==="both") throw Error("Blocked storage"); return storage.get(key);},
+    setItem:(key,value)=>{if(storageFailure) throw Error("Failed storage write"); storage.set(key,value);}
+  },
   requests, reads, useButton, currentPlayer:()=>player, replacement:()=>mediaReplacement,
   fireMedia: (event, readyState, error=null) => {
     if (!player) throw Error("No attached media available");
@@ -481,8 +486,8 @@ const context = vm.createContext({document, window:{}, project, AbortController,
     if (url !== "/save") reads.push(url);
     if (url !== "/save" && failure === "load") throw Error("Load failed");
     if (url !== "/save") return {ok:true, json:async () =>
-      url === "/projects" ? [{id:"test",title:"Test"}] :
-        failure === "wrong-load" ? {...structuredClone(project), project:"other"} : structuredClone(project)};
+      url === "/projects" ? [{id:"test",title:"Test"},{id:"other",title:"Other"}] :
+        failure === "wrong-load" || url === "/project/other" ? {...structuredClone(project), project:"other"} : structuredClone(project)};
     const data = JSON.parse(options.body);
     requests.push(data);
     if (failure === "pending") await new Promise(resolve => { releaseSave = resolve; });
@@ -531,8 +536,8 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
       await click({a:"preset-Mix"});
       if (mode !== "Storyboard" || !expanded || !$("main").innerHTML.includes("Storyboard unavailable"))
         throw Error("My mix source gap not restored");
-      readPreferences();
-      if (sourcePreferences.get("09") !== "Storyboard") throw Error("Source choice not persisted");
+      if (new Map(JSON.parse(localStorage.getItem(preferenceKey()))).get("09") !== "Storyboard")
+        throw Error("Source choice not persisted");
       document.onkeydown({key:"ArrowLeft",target:{closest:()=>null},preventDefault(){}});
       if (index !== 0 || !expanded) throw Error("Keyboard navigation failed");
       document.onkeydown({key:"ArrowLeft",target:{closest:()=>null},preventDefault(){}});
@@ -543,6 +548,23 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
       await click({a:"collapse"});
       if (expanded || currentPlayer() || p.revision !== openingRevision || requests.length)
         throw Error("Collapse or view switch wrote project");
+      setStorageFailure("write");
+      await click({a:"jump1"});
+      await click({a:"Previs"});
+      if (!preferenceStorageFailed || sourcePreferences.get("09")!=="Previs") throw Error("Failed write lost preference");
+      setStorageFailure("both");
+      await load("other");
+      if (pid!=="other" || sourcePreferences.has("09")) throw Error("Preference crossed project identity");
+      await click({a:"jump1"});
+      await click({a:"Storyboard"});
+      await load("test");
+      if (pid!=="test" || sourcePreferences.get("09")!=="Previs" || !preferenceStorageFailed)
+        throw Error("Failed-write preference lost on project switch");
+      await load("other");
+      if (sourcePreferences.get("09")!=="Storyboard" || !preferenceStorageFailed)
+        throw Error("Blocked-read preference lost on project switch");
+      setStorageFailure("");
+      await load("test");
       await click({a:"tab3"});
       const html = $("main").innerHTML;
       if (!html.includes("Correction") || !html.includes("Flag") ||
@@ -554,6 +576,16 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
       if (!controls.includes("Notes on b") || !controls.includes("Use in film") ||
           !controls.includes("In film · a") || !controls.includes("Request correction") ||
           !controls.includes("shot-grid") || controls.includes("Add feedback")) throw Error("Missing inline review controls");
+      await click({a:"more"});
+      const openedPlayer=currentPlayer();
+      for (const element of ["textarea","video","select"]) {
+        let prevented=false;
+        document.onkeydown({key:"Escape",target:{closest:q=>q.includes(element)?{}:null},preventDefault(){prevented=true;}});
+        if (prevented || !moreOpen || currentPlayer()!==openedPlayer) throw Error("More intercepted protected Escape");
+      }
+      let prevented=false;
+      document.onkeydown({key:"Escape",target:{closest:q=>q.includes(".take-menu")?{}:null},preventDefault(){prevented=true;}});
+      if (!prevented || moreOpen || !expanded) throw Error("More did not close from its controls");
       const ready = () => fireMedia("loadeddata", 2);
       if (!useButton.disabled || !$("#feedback-composer").hidden) throw Error("Unloaded media allowed review");
       fireMedia("loadedmetadata",1);
