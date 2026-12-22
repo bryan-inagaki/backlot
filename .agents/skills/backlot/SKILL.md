@@ -34,7 +34,7 @@ When asked to save, submit a UTF-8 JSON object with only the supplied or agreed 
 
 ## Local review desk
 
-Use the [Backlot commands](../../../README.md) to link existing references, storyboards, previs, stems, mixes and exports. Register each existing take with `python3 backlot.py attach <slug> <shot> <take> <path>`. Run `python3 backlot.py check <slug>` before handoff. Use the revision-checked brief commands for creative edits and preserve the manifest structure. Refresh the dashboard after external changes.
+Use the [Backlot commands](../../../README.md) to link existing references, storyboards, previs, stems, mixes and exports. Register each existing take with `python3 backlot.py attach <slug> <shot> <take> <path>`. Run `python3 backlot.py check <slug>` before handoff. Use the revision-checked brief commands for creative edits and preserve the manifest structure. The dashboard follows saved revisions automatically. If a draft becomes stale, compare the saved changes and explicitly continue on the original target or brief section before saving separately. For a failed or uncertain save, follow the dashboard’s explicit reread guidance before retrying.
 
 ### Review saved creative direction
 

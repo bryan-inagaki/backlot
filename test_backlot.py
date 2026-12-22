@@ -81,6 +81,83 @@ class Brief(unittest.TestCase):
         return self.cli("brief", "update", "test", "--revision", str(n),
                         payload=json.dumps(patch, ensure_ascii=False).encode())
 
+    def test_studio_external_updates_guard_revision_and_opening(self):
+        project = b.public("test", b.load("test"))[0]
+        script = r"""
+const fs = require("node:fs"), vm = require("node:vm");
+const snapshot = JSON.parse(fs.readFileSync(0,"utf8"));
+const nodes = new Map();
+let answer, finish;
+const document = {
+  querySelector(key) {
+    if (!nodes.has(key)) nodes.set(key,{});
+    return nodes.get(key);
+  },
+  querySelectorAll(){return [];}
+};
+const ctx = vm.createContext({document,window:{},snapshot,AbortController,
+  fetch: async () => ({ok:true,json:async () => {
+    if (answer === "hold") return new Promise(resolve => {finish=resolve;});
+    if (answer === "offline") throw Error("offline");
+    return answer;
+  }}),
+  answerWith: value => {answer=value;}, finishRead: async value => {
+    await new Promise(resolve=>setImmediate(resolve)); finish(value);
+  },
+  setTimeout(){},clearTimeout(){},structuredClone});
+const source = fs.readFileSync(process.argv[1],"utf8");
+vm.runInContext(source,ctx);
+(async () => {
+  await new Promise(resolve=>setImmediate(resolve));
+  await vm.runInContext(`
+    (async()=>{
+      p=structuredClone(snapshot);pid="test";
+      tab=2;loading=false;
+      render = ()=>{};
+      notify = ()=>{};
+      const before=p;
+      answerWith({...p,revision:p.revision+2,brief:"external"});
+      await checkUpdates();
+      if(p.brief!=="external" || p.revision!==before.revision+2) throw Error("skipped revision not applied");
+      const trusted=p;
+      answerWith({...trusted,brief:"equal"});
+      await checkUpdates();
+      if(p!==trusted) throw Error("equal revision changed content");
+      answerWith({...trusted,revision:trusted.revision-1});
+      await checkUpdates();
+      if(!updateBlocked || p!==trusted) throw Error("regressed revision accepted");
+      answerWith({...trusted,revision:trusted.revision+1,project:"wrong"});
+      await checkUpdates();
+      if(!updateBlocked || p!==trusted) throw Error("wrong project accepted");
+      answerWith({...trusted,revision:trusted.revision+1,shots:[{frames:1,takes:[],notes:[]}]});
+      await checkUpdates();
+      if(!updateBlocked || p!==trusted) throw Error("invalid snapshot accepted");
+      answerWith(trusted);
+      await checkUpdates();
+      if(updateBlocked || p!==trusted) throw Error("valid equal revision failed recovery");
+      reviewReloadRequired=true;
+      answerWith("offline");
+      await checkUpdates();
+      if(!updateBlocked || !reviewReloadRequired) throw Error("disconnect did not lock writes");
+      answerWith("hold");
+      const pending=checkUpdates();
+      await Promise.resolve(); await Promise.resolve();
+      stopUpdates();
+      await finishRead({...trusted,revision:trusted.revision+3});
+      await pending;
+      if(!updateBlocked || p!==trusted) throw Error("obsolete result installed");
+      answerWith({...trusted,revision:trusted.revision+4});
+      await checkUpdates();
+      if(updateBlocked || !reviewReloadRequired || p.revision!==trusted.revision+4)
+        throw Error("automatic recovery cleared explicit save lock");
+    })()
+  `,ctx);
+})().catch(err=>{console.error(err);process.exitCode=1;});
+"""
+        result = subprocess.run(["node", "-e", script, str(b.ROOT / "web/app.js")],
+                                input=json.dumps(project).encode(), capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+
     def test_brief_review_lifecycle(self):
         def cli(action, revision):
             return self.cli("brief", action, "test", "--revision", str(revision))
@@ -478,7 +555,7 @@ const document = {
     if (!nodes.has(key)) nodes.set(key, {});
     return nodes.get(key);
   },
-  createElement() {return {querySelector(){return {children:[{html:this.innerHTML}]};}};},
+  createElement(tag) {return tag === "template" ? {set innerHTML(html){this.content={html};}} : {querySelector(){return {children:[{html:this.innerHTML}]};}};},
   querySelectorAll(selector) {
     if (selector === "[data-media-required]") return main.html?.includes('data-a="use"') ? [useButton] : [];
     return [];
@@ -544,6 +621,9 @@ const context = vm.createContext({document, window:{}, project, AbortController,
   },
   setTimeout() {}, clearTimeout() {}});
 vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
+// This fixture stores markup instead of real DOM nodes. Model an in-place patch
+// without replacing its existing media fixture. Browser checks cover node identity.
+vm.runInContext("patchChildren = (parent, replacement) => { parent.html = replacement.html; }", context);
 (async () => {
   await new Promise(resolve => setImmediate(resolve));
   await vm.runInContext(`
@@ -1596,7 +1676,7 @@ const document = {
   querySelectorAll() { return []; },
 };
 const context = vm.createContext({
-  document, window: {}, project, fields,
+  document, window: {}, project, fields, status,
   setHold: () => { hold = true; },
   completeSave: () => finishSave(),
   malformedSave: () => finishSave(null),
@@ -1734,6 +1814,33 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
       await wrongSave;
       if (p !== beforeMalformed || !editor?.reloadRequired || fields.brief.value !== "wrong project draft")
         throw Error("Wrong-project brief save lost draft or installed wrong project");
+      discardEditor();
+      const action = a => document.onclick({target:{closest:()=>({dataset:{a}})}});
+      sectionModal("concept");
+      const clean = {...p,revision:p.revision+1,brief:"clean refreshed"};
+      refreshEditor(clean); p=clean;
+      if (editor.revision !== p.revision || fields.brief.value !== "clean refreshed")
+        throw Error("clean brief editor did not adopt snapshot and baseline");
+      fields.brief.value = "local draft";
+      const competing = {...p,revision:p.revision+1,brief:"external draft"};
+      refreshEditor(competing); p=competing;
+      if (!editor.stale || fields.brief.value !== "local draft" || !status.innerHTML.includes("external draft"))
+        throw Error("competing brief lost draft or saved wording");
+      await action("section-use-saved");
+      if (fields.brief.value !== "external draft" || editor.previousWording.brief !== "local draft")
+        throw Error("using saved wording lost the previous draft");
+      await action("continue-section");
+      fields.brief.value = "combined wording";
+      document.oninput({target:{name:"brief"}});
+      if (editor.previousWording.brief !== "local draft") throw Error("typing lost recoverable wording");
+      await action("section-restore-wording");
+      if (fields.brief.value !== "local draft" || !editor.stale)
+        throw Error("could not recover previous wording and reconcile");
+      const later = {...p,revision:p.revision+1,brief:"later wording"};
+      refreshEditor(later); p=later;
+      if (fields.brief.value !== "local draft" || !status.innerHTML.includes("later wording"))
+        throw Error("repeated conflict failed to preserve draft");
+
     })()
   `, context);
   console.log(JSON.stringify(saves));
