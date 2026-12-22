@@ -812,3 +812,14 @@ body:has(.unified-shots) header { height:48px; padding:0 2.5%; }
  .unified-shots .shot-heading { grid-row:1; min-height:36px; }
  .unified-shots .review-controls,.unified-shots .review-notes { grid-row:2; }
 }
+
+/* External revision notices */
+#update-status:empty { display: none; }
+#update-status:not(:empty) { color: #f0c283; font-size: .85rem; padding: .45rem .8rem; }
+.new-badge { display: inline-block; color: #bce3ff; background: #29465b; border-radius: 4px; padding: 2px 6px; font-size: 11px; margin-inline: 4px; }
+.saved-wording { white-space: pre-wrap; overflow-wrap: anywhere; background: #292c31; padding: .6rem; }
+#dialog-update-status:empty { display: none; }
+#dialog-update-status:not(:empty) { color: #f0c283; font-size: .85rem; }
+.tile-picture,.take-card { position: relative; }
+.tile-picture .new-badge,.take-card .new-badge { position: absolute; z-index: 1; top: 5px; left: 5px; margin: 0; pointer-events: none; }
+#update-status:not(:empty) { position: fixed; z-index: 5; top: 56px; left: 12px; background: #292c31; border-radius: 6px; }

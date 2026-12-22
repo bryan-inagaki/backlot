@@ -33,7 +33,161 @@ let p,
   undoEdit,
   moreOpen = false,
   reviewSession,
-  reviewReloadRequired = false;
+  reviewReloadRequired = false,
+  updateBlocked = false, updateEpoch = 0, updatePending = false, updateTimer,
+  updateFailures = 0, newTakes = new Set(), outdatedMedia = false, briefForm,
+  composing = false, pressedRevision, screeningStems = new Map();
+const writesBlocked = () => reviewReloadRequired || updateBlocked;
+const takeKey = (shot,take) => JSON.stringify([shot,take]);
+function stemEntries(records) {
+  const occurrences = new Map();
+  return records.map(stem => {
+    if (stem.id != null) return [JSON.stringify(["id",stem.id]),stem];
+    const base = JSON.stringify(["legacy",stem.label,stem.path]);
+    const occurrence = occurrences.get(base) || 0;
+    occurrences.set(base,occurrence+1);
+    return [JSON.stringify([base,occurrence]),stem];
+  });
+}
+const newMarker = (shot,take) => newTakes.has(takeKey(shot,take)) ? '<span class="new-badge">New</span>' : "";
+function stopUpdates() { updateEpoch++; clearTimeout(updateTimer); }
+function scheduleUpdate(delay = 2000) {
+  clearTimeout(updateTimer);
+  if (pid && !document.hidden) updateTimer = setTimeout(checkUpdates, delay);
+}
+function updateStatus() {
+  const status = $("#update-status");
+  const message = updateBlocked ? "Project updates unavailable. Saving paused." : "";
+  if (status) status.textContent = message;
+  const dialogue = $("dialog");
+  if (dialogue.open) {
+    let notice = dialogue.querySelector("#dialog-update-status");
+    if (!notice) {
+      notice = document.createElement("p");
+      notice.id = "dialog-update-status";
+      notice.setAttribute("role","status");
+      dialogue.prepend(notice);
+    }
+    notice.textContent = message;
+    const submit = dialogue.querySelector("button.gold");
+    if (submit) submit.disabled = writesBlocked() || !!editor?.stale || !!editor?.reloadRequired ||
+      (briefForm && briefForm.revision !== p.revision) || false;
+    const continuation = dialogue.querySelector('[data-a="continue-section"]');
+    if (continuation) continuation.disabled = writesBlocked();
+  }
+}
+async function checkUpdates() {
+  if (document.hidden || !pid || loading || saving || updatePending) return scheduleUpdate();
+  const opening = updateEpoch, project = pid, revision = p.revision;
+  updatePending = true;
+  try {
+    const snapshot = await api("/project/" + encodeURIComponent(project));
+    if (opening !== updateEpoch || loading || saving || project !== pid) return;
+    validateProject(snapshot, project);
+    validateUpdateMedia(snapshot);
+    if (snapshot.revision < revision) throw Error("Project revision regressed");
+    const wasBlocked = updateBlocked;
+    updateBlocked = false;
+    updateFailures = 0;
+    if (snapshot.revision > revision) {
+      const previous = {p,index,questionIndex,unavailableShot,outdatedMedia};
+      try { applyUpdate(snapshot); }
+      catch (err) {
+        ({p,index,questionIndex,unavailableShot,outdatedMedia} = previous);
+        throw err;
+      }
+    }
+    else {
+      let refreshed = false;
+      for (const draft of drafts.values()) if (!draft.error && !reviewReloadRequired &&
+          draft.revision !== revision && draft.reread !== revision) {
+        draft.reread = revision; refreshed = true;
+      }
+      if (wasBlocked || refreshed) render(true);
+    }
+  } catch (err) {
+    if (opening !== updateEpoch || loading || saving || project !== pid) return;
+    updateBlocked = true;
+    updateFailures++;
+    render(true);
+  } finally {
+    updatePending = false;
+    updateStatus();
+    scheduleUpdate(Math.min(10000, 2000 * 2 ** updateFailures));
+  }
+}
+function validateUpdateMedia(snapshot) {
+  const media = value => value == null || (typeof value === "string" &&
+    value.startsWith("/media/" + snapshot.project + "/") &&
+    /^[a-f0-9]{64}$/.test(value.split("/").at(-1)) &&
+    value.split("/").length === 4);
+  const string = value => typeof value === "string";
+  const clips = (records, optionalId = false) => records.every(x =>
+    string(x.label) && media(x.path) && ((optionalId && x.id == null) || (string(x.id) && x.id.trim()))) &&
+    new Set(records.filter(x => x.id != null).map(x => x.id)).size === records.filter(x => x.id != null).length;
+  const selection = (records,id) => id == null || (string(id) && records.some(item => item.id === id));
+  if (!clips(snapshot.references,true) || !clips(snapshot.exports) ||
+      !clips(snapshot.audio.mixes) || !clips(snapshot.audio.stems,true) ||
+      !selection(snapshot.exports,snapshot.selectedExport) ||
+      !selection(snapshot.audio.mixes,snapshot.audio.selectedMix) ||
+      !snapshot.exports.every(x => ["approved","unreviewed","rejected","changes"].includes(x.status) &&
+        (x.mix === "" || selection(snapshot.audio.mixes,x.mix))) ||
+      !snapshot.shots.every(shot => string(shot.title) && string(shot.direction) &&
+        Number.isInteger(shot.frames) && shot.frames > 0 &&
+        media(shot.storyboard) && media(shot.previs) &&
+        shot.takes.every(take => media(take.path) && media(take.poster) &&
+          Number.isFinite(take.seconds) && take.seconds >= 0 &&
+          (take.status === undefined || string(take.status))) &&
+        shot.notes.every(note => string(note.text) && (note.take == null || string(note.take)))) ||
+      !Object.values(snapshot.bumpers || {}).every(Number.isFinite)) {
+    throw Error("Invalid project contents. Reload before editing.");
+  }
+}
+function markArrivals(before,snapshot) {
+  let arrivals = 0;
+  for (const shot of snapshot.shots) for (const take of shot.takes) {
+    if (!context(before,shot.id,take.id) && context(snapshot,shot.id,take.id)) {
+      newTakes.add(takeKey(shot.id,take.id)); arrivals++;
+    }
+  }
+  for (const key of newTakes) if (!context(snapshot,...JSON.parse(key))) newTakes.delete(key);
+  return arrivals;
+}
+function applyUpdate(snapshot) {
+  const before = p, oldShot = current(), question = availableQuestions()[questionIndex];
+  const oldSource = mode === "Take" ? find(oldShot?.takes || [],tid)?.path :
+    mode === "Previs" ? oldShot?.previs : oldShot?.storyboard;
+  const arrivals = markArrivals(before,snapshot);
+  clearUndo(); moreOpen = false;
+  if (reviewSession) {
+    reviewSession = null; $("dialog").close();
+    notify("Project changed. Inspect the current submission again.");
+  }
+  if (editor) refreshEditor(snapshot);
+  if (briefForm && briefForm.revision !== snapshot.revision) {
+    $("dialog").querySelector("button.gold").disabled = true;
+    $("dialog").querySelector("#shot-form-status").textContent = "Project changed. Copy your input and reopen this form.";
+  }
+  p = snapshot;
+  const shotId = unavailableShot ?? oldShot?.id;
+  index = p.shots.findIndex(s => s.id === shotId && context(p,shotId,null));
+  unavailableShot = index < 0 ? shotId : undefined;
+  const nextSource = mode === "Take" ? find(current()?.takes || [],tid)?.path :
+    mode === "Previs" ? current()?.previs : current()?.storyboard;
+  if (expanded && oldSource && oldSource !== nextSource) outdatedMedia = true;
+  if (tab === 1) {
+    for (const [key,stem] of [...stemEntries(before.audio.stems),...stemEntries(snapshot.audio.stems)]) {
+      if (!screeningStems.has(key)) screeningStems.set(key,stem);
+    }
+  }
+  if (tab === 1 && (find(before.exports,film)?.path !== find(p.exports,film)?.path ||
+      find(before.audio.mixes,mix)?.path !== find(p.audio.mixes,mix)?.path)) outdatedMedia = true;
+  questionIndex = Math.max(0,availableQuestions().indexOf(question));
+  for (const draft of drafts.values()) if (!draft.error && !reviewReloadRequired && draft.revision !== p.revision) draft.reread = p.revision;
+  render(true);
+  if (arrivals) notify(arrivals === 1 ? "New take attached" : arrivals + " new takes attached");
+}
+
 const find = (a, id) => a.find((x) => x.id === id),
   current = () => p.shots[index],
   selectedTake = s => s.selected != null && context(p, s.id, s.selected) &&
@@ -59,7 +213,7 @@ const options = (a, id, label = (x) => x.label) =>
 const mutationActions = new Set(["new", "edit", "add", "select", "mix", "export",
   "unreviewed", "approved", "changes", "rejected", "add-feedback", ...pickerOps]);
 const btn = (a, t, c = "") =>
-  `<button type="button" data-a="${a}" class="${c}"${reviewReloadRequired && mutationActions.has(a) ? " disabled" : ""}>${t}</button>`;
+  `<button type="button" data-a="${a}" class="${c}"${(writesBlocked() || (outdatedMedia && ["mix","export","select",...pickerOps].includes(a))) && mutationActions.has(a) ? " disabled" : ""}>${t}</button>`;
 const clock = (f) =>
   [
     Math.floor(f / p.delivery.fps / 60),
@@ -125,13 +279,13 @@ function validateProject(project, expectedId) {
   }
   if (project.project !== expectedId) throw Error("Unexpected project identity. Reload before retrying.");
   validateReview(project);
-  if (project.feedback !== undefined && (!records(project.feedback) ||
+  if (!records(project.feedback) ||
       new Set(project.feedback.map(x => x.id)).size !== project.feedback.length ||
       !project.feedback.every(x => Number.isInteger(x.id) && x.id > 0 &&
         x.id === x.createdRevision && x.id <= project.revision &&
         ["open", "deferred", "resolved"].includes(x.state) &&
         ["correction", "flag"].includes(x.kind) && typeof x.text === "string" &&
-        creativeNonblank.test(x.text) && x.take != null && context(project, x.shot, x.take)))) {
+        creativeNonblank.test(x.text) && x.take != null && context(project, x.shot, x.take))) {
     throw Error("Invalid feedback response. Reload before editing.");
   }
 }
@@ -146,7 +300,7 @@ function installProject(project, newProject) {
       pid = newProject;
       if (newProject !== previous.pid) tab = p.shots.length ? 0 : 2;
       film = p.selectedExport || p.exports[0]?.id;
-      mix = p.audio.selectedMix || "";
+      mix = p.audio.selectedMix || (!film && p.audio.mixes[0]?.id) || "";
       tid = undefined;
       index = 0; expanded = false; preset = "Mix"; unavailableShot = undefined;
       readPreferences(); render();
@@ -173,7 +327,7 @@ function matchingNotes(project, shot, take, text) {
   return s.notes.filter(n => (n.take ?? null) === take && n.text === text).length;
 }
 async function save(op, fields = {}, draft) {
-  if (saving || loading || reviewReloadRequired) return;
+  if (saving || loading || writesBlocked() || (outdatedMedia && (draft || pickerOps.includes(op) || ["review","select","mix","export"].includes(op)))) return;
   const project = draft?.project ?? pid;
   const revision = draft?.revision ?? p.revision;
   const picker = pickerOps.includes(op);
@@ -257,7 +411,7 @@ async function save(op, fields = {}, draft) {
     notify("Saved to " + p.title);
     return true;
   } catch (err) {
-    if (["note", "correction", "feedbackTransition", "review", "select", ...pickerOps].includes(op)) {
+    {
       reviewReloadRequired = true;
       render();
       if (draft) { draft.error = err.message; render(); }
@@ -269,21 +423,22 @@ async function save(op, fields = {}, draft) {
   }
 }
 async function load(id) {
-  if (saving || (id !== pid && drafts.size && !confirm("Discard feedback drafts if project switch succeeds?")) || (editor && Object.keys(editorPatch()).length
+  if (saving || (id !== pid && drafts.size && !confirm("Discard feedback drafts if project switch succeeds?")) || (editor && (Object.keys(editorPatch()).length || editor.previousWording)
       && !confirm("Discard unsaved brief edits if the project reload succeeds?"))) {
     $("#projects").value = pid;
     return;
   }
   if (reviewReloadRequired && !id) id = pid;
+  stopUpdates();
   clearUndo(); moreOpen = false;
   const sequence = ++loadSequence;
   loading = true;
   $("main").inert = $("nav").inert = true;
   $("dialog").inert = true;
-  let list;
+  let list, next;
   try {
     list = await api("/projects");
-    const next = id || list[0]?.id;
+    next = id || list[0]?.id;
     if (reviewReloadRequired && next !== pid) {
       if (sequence !== loadSequence) return;
       // Resolve the affected project's uncertain decision before leaving it.
@@ -301,12 +456,21 @@ async function load(id) {
     const projectOptions = options(list, next, (x) => x.title);
     if (next) {
       if (next === pid && p) {
+        validateProject(project,next);
+        validateUpdateMedia(project);
+        if (project.revision < p.revision) throw Error("Project revision regressed");
+        const previousProject = p;
+        outdatedMedia = false;
         installProject(project);
+        const arrivals = markArrivals(previousProject,project);
+        if (arrivals) notify(arrivals === 1 ? "New take attached" : arrivals + " new takes attached");
+        updateBlocked = false;
         reviewReloadRequired = false;
         for (const draft of drafts.values()) draft.reread = project.revision;
         render();
       } else {
         installProject(project, next);
+        updateBlocked = false; newTakes.clear(); outdatedMedia = false;
         drafts.clear();
         render();
       }
@@ -317,6 +481,7 @@ async function load(id) {
       $("main").innerHTML =
         "<h1>Plan your first film</h1>" + btn("new", "New project", "gold");
     }
+    briefForm = null;
     if (reviewSession) $("dialog").close();
     reviewSession = null;
     $("#projects").innerHTML = projectOptions;
@@ -327,8 +492,10 @@ async function load(id) {
   } catch (err) {
     if (sequence !== loadSequence) return;
     if (p) {
+      const failedCurrentRead = (next ?? id) === pid;
+      if (failedCurrentRead) updateBlocked = true;
       $("#projects").value = pid;
-      render();
+      render(failedCurrentRead);
       notify("Could not load project. " + err.message);
     } else {
       if (list) $("#projects").innerHTML = options(list, id || list[0]?.id, x => x.title);
@@ -339,6 +506,7 @@ async function load(id) {
       loading = false;
       $("main").inert = $("nav").inert = false;
       $("dialog").inert = false;
+      scheduleUpdate();
     }
   }
 }
@@ -390,21 +558,26 @@ function revealTile(focus = false) {
   if (focus) tile?.focus?.({preventScroll:true});
 }
 function collapse() {
+  outdatedMedia = false;
   expanded = false; moreOpen = false; historyOpen = false;
   render(); revealTile(true);
 }
 function jump(n, toggle = false) {
   if (!p.shots[n]) return;
   if (expanded && n === index && toggle) return collapse();
-  if (expanded && n === index) return;
+  if (expanded && n === index && !outdatedMedia) return;
+  outdatedMedia = false;
   if (n !== index) clearUndo();
   moreOpen = false;
   index = n; expanded = true; unavailableShot = undefined;
   followSource(current());
+  if (mode === "Take") newTakes.delete(takeKey(current().id,tid));
   historyOpen = false;
   render(); revealTile();
 }
-function render() {
+function render(inPlace = false) {
+  if (outdatedMedia) inPlace = true;
+  if (tab === 1 && !inPlace) screeningStems = new Map(stemEntries(p.audio.stems));
   const navigation = ["Shots", "Film & sound", "Brief", "Feedback"]
     .map((x, i) => btn("tab" + i, x, i === tab ? "active" : ""))
     .join("");
@@ -413,22 +586,35 @@ function render() {
     Object.values(p.bumpers || {}).reduce((a, b) => a + b, 0);
   const count = p.shots.filter(s => selectedTake(s)).length;
   const content =
-    (reviewReloadRequired ? '<p role="alert" class="review-reload">Save result uncertain. Reload the project before making changes. ' +
+    '<div id="update-status" role="status">' + (updateBlocked ? "Project updates unavailable. Saving paused." : "") + '</div>' +
+    (outdatedMedia ? '<p id="playback-outdated" role="status">Playback source outdated or unavailable. Choose a source again before deciding.</p>' : "") +
+    (reviewReloadRequired ? '<p id="review-reload" role="alert" class="review-reload">Save result uncertain. Reload the project before making changes. ' +
       btn("reload", "Reload project") + "</p>" : "") +
     (tab === 2 || tab === 0 ? "" : `<div class="row spread intro"><h1>${esc(p.title)}</h1><div class="stats">${count} / ${p.shots.length} selected　 ·　 ${p.delivery.fps} fps　 ·　 ${clock(total)} ${total === p.delivery.targetFrames ? "" : " / " + clock(p.delivery.targetFrames)}</div></div>`) +
     [shots, screening, brief, feedback][tab]() + orphanDrafts();
-  document.querySelectorAll("video,audio").forEach((el) => el.pause());
+  if (!inPlace) document.querySelectorAll("video,audio").forEach((el) => el.pause());
   document.title = p.title + " · Backlot";
-  $("nav").innerHTML = navigation;
+  if (!inPlace) $("nav").innerHTML = navigation;
   const gridScroll = $("#shot-list")?.scrollTop || 0;
-  $("main").innerHTML = content;
+  if (inPlace) {
+    const template = document.createElement("template");
+    template.innerHTML = content;
+    const focused = document.activeElement;
+    const selection = typeof focused?.selectionStart === "number" ?
+      [focused.selectionStart,focused.selectionEnd,focused.selectionDirection] : null;
+    patchChildren($("main"), template.content);
+    if (focused?.isConnected && document.activeElement !== focused) {
+      focused.focus({preventScroll:true});
+      if (selection) focused.setSelectionRange(...selection);
+    }
+  } else $("main").innerHTML = content;
   if ($("#shot-list")) $("#shot-list").scrollTop = gridScroll;
   if (tab === 0) {
     const text = $("#feedback-text");
-    if (text && activeDraft()) text.value = activeDraft().text;
-    mediaReady = false;
+    if (!inPlace && text && activeDraft()) text.value = activeDraft().text;
+    if (!inPlace) mediaReady = false;
     const player = $("#shot-video")?.querySelector?.("video");
-    if (player) {
+    if (player && !inPlace) {
       const update = () => {
         if (!player.isConnected) return;
         mediaReady = !player.error && player.readyState >= 2 && player.videoWidth > 0;
@@ -447,7 +633,7 @@ function render() {
     updateMediaControls();
 
   }
-  if (tab === 0) {
+  if (tab === 0 && !inPlace) {
     const rail = $("#takes"), card = $('.take-card[aria-pressed="true"]');
     if (rail?.getBoundingClientRect && card?.getBoundingClientRect) {
       const visible = rail.getBoundingClientRect(), target = card.getBoundingClientRect();
@@ -455,8 +641,49 @@ function render() {
       else if (target.left < visible.left) rail.scrollLeft -= visible.left - target.left;
     }
   }
-  $("header button[data-a=new]").disabled = reviewReloadRequired;
-  if (tab === 1) sync();
+  $("header button[data-a=new]").disabled = writesBlocked();
+  if (tab === 1 && !inPlace) sync();
+}
+function nodeKey(node) {
+  if (node.nodeType !== 1) return "";
+  return node.id || node.dataset.stable || (node.matches(".shot-tile") ? "tile" : "") || (node.dataset.a && JSON.stringify([
+    node.dataset.a, node.dataset.take, node.dataset.shot, node.dataset.item
+  ])) || "";
+}
+function patchChildren(parent, replacement) {
+  let cursor = parent.firstChild;
+  for (const next of [...replacement.childNodes]) {
+    const key = nodeKey(next);
+    const match = node => node.nodeType === next.nodeType &&
+      node.nodeName === next.nodeName && nodeKey(node) === key;
+    let old = cursor && match(cursor) ? cursor : key ?
+      [...parent.childNodes].find(match) : null;
+    if (!old) {
+      parent.insertBefore(next, cursor);
+      continue;
+    }
+    if (old !== cursor) parent.insertBefore(old,cursor);
+    cursor = old.nextSibling;
+    if (old.nodeType === 3) {
+      if (old.data !== next.data) old.data = next.data;
+      continue;
+    }
+    if (old.nodeType !== 1) continue;
+    if (old.id === "shot-video" || old.id === "film-viewer" || (tab === 1 && old.matches("video,audio"))) continue;
+    if (old.matches("textarea,input")) continue;
+    for (const attribute of [...old.attributes]) {
+      if (attribute.name !== "open" && !next.hasAttribute(attribute.name)) old.removeAttribute(attribute.name);
+    }
+    for (const attribute of next.attributes) {
+      if (old.getAttribute(attribute.name) !== attribute.value) old.setAttribute(attribute.name,attribute.value);
+    }
+    patchChildren(old,next);
+    if (old.tagName === "SELECT") old.value = next.value;
+  }
+  while (cursor) {
+    const following = cursor.nextSibling;
+    cursor.remove(); cursor = following;
+  }
 }
 function bindTileMedia() {
   for (const img of document.querySelectorAll(".take-card img,.shot-tile img")) {
@@ -501,7 +728,7 @@ function shots() {
     const label = source === "Take" && choice ? "Take · "+identityLabel(choice.id) : sourceLabels[source];
     const gap = source === "Take" ? (choice ? "Media unavailable" : "No take in film") : sourceLabels[source]+" unavailable";
     const picture = source === "Previs" && asset ? `<video muted playsinline preload="auto" aria-label="Pre-vis" src="${esc(asset)}#t=0.1"></video><span class="preview-fallback">Pre-vis · No preview</span>` : asset && poster ? `<img alt="" src="${esc(poster)}">` : asset ? `<span>${sourceLabels[source]} · No poster</span>` : `<span>${gap}</span>`;
-    return `<div class="shot-cell"><button class="shot-tile" data-a="jump${i}" aria-pressed="${expanded && index===i}" ${expanded && index===i ? 'aria-current="true"' : ""}><div class="tile-picture">${picture}</div><div class="tile-title"><strong>${esc(identityLabel(shot.id))}</strong> ${esc(shot.title)}</div>${shot.takes.length>1 ? `<small>${shot.takes.length} takes</small>` : ""}</button>
+    return `<div class="shot-cell" data-stable="${esc(JSON.stringify(shot.id))}"><button class="shot-tile" data-a="jump${i}" aria-pressed="${expanded && index===i}" ${expanded && index===i ? 'aria-current="true"' : ""}><div class="tile-picture">${picture}${shot.takes.some(t => newTakes.has(takeKey(shot.id,t.id))) ? '<span class="new-badge">New</span>' : ""}</div><div class="tile-title"><strong>${esc(identityLabel(shot.id))}</strong> ${esc(shot.title)}</div>${shot.takes.length>1 ? `<small>${shot.takes.length} takes</small>` : ""}</button>
       ${preset==="Mix" && context(p,shot.id,null) ? `<select class="source-${source}" data-source-index="${i}" aria-label="Source for ${esc(identityLabel(shot.id))}">${sourceModes.map(m=>`<option value="${m}" ${source===m?"selected":""}>${esc(m===source ? label : sourceLabels[m])}</option>`).join("")}</select>` : `<span class="tile-source source-${source}">${esc(label)}</span>`}</div>`;
   }).join("");
   const toolbar = `<div class="row spread shots-toolbar"><h2>Shot list</h2><div class="row presets">${[["Mix","My mix"],["Boards","Boards"],["Previs","Pre-vis"],["Take","Film picks"]].map(([id,label])=>`<button data-a="preset-${id}" aria-pressed="${preset===id}">${label}</button>`).join("")}</div>${btn("add","＋ Add shot")}</div>`;
@@ -509,11 +736,12 @@ function shots() {
   const warning = preferenceStorageFailed ? '<small>Source preferences are available for this session only.</small>' : "";
   const wrap = detail => `<section class="unified-shots">${toolbar}${warning}${detail}${grid}</section>`;
   if (!expanded) return wrap(undoEdit && s && undoEdit.shot===s.id && (selectedTake(s) || s.selected == null) ? `<div class="row undo-edit">Saved · ${esc(identityLabel(undoEdit.id))} ${btn("undo","Undo")}</div>` : "");
+  if ((!s || !context(p,s.id,null)) && outdatedMedia) return wrap(`<div class="shot-desk"><div id="shot-video" class="viewer"></div><article class="shot-detail"><p>Shot context unavailable · ${esc(identityLabel(unavailableShot))} ${btn("collapse","Collapse")}</p></article></div>`);
   if (!s || !context(p,s.id,null)) return wrap(`<p>Shot context unavailable · ${esc(identityLabel(unavailableShot ?? s?.id))} ${btn("collapse","Collapse")}</p>`);
   const t = validTake(s, tid) ? find(s.takes, tid) : null, selected = selectedTake(s);
   const invalid = s.selected != null && !selected;
   const available = mode === "Take" && t && validTake(s, tid);
-  const canDecide = available && !invalid && !reviewReloadRequired;
+  const canDecide = available && !invalid && !writesBlocked() && !outdatedMedia;
   const active = selected === t && !!selected;
   const start = p.shots.slice(0, index).reduce((a,b) => a+b.frames, p.bumpers?.head || 0);
   const display = mode === "Storyboard" ? (s.storyboard ? `<img src="${esc(s.storyboard)}" alt="Storyboard">` : "Storyboard unavailable") :
@@ -525,18 +753,18 @@ function shots() {
     ${btn("changes", active ? "Needs work and remove from film" : "Needs work")}
     ${btn("more", "Close")}</div>` : "";
   const poster = x => x?.poster ? `<img alt="" src="${esc(x.poster)}">` : '<span class="no-poster">No poster</span>';
-  const cards = s.takes.map(x => `<button class="take-card" data-a="preview" data-take="${esc(JSON.stringify(x.id))}" aria-pressed="${validTake(s,x.id) && tid === x.id}" ${validTake(s,x.id) ? "" : "disabled"}>${poster(x)}
+  const cards = s.takes.map(x => `<button class="take-card" data-a="preview" data-take="${esc(JSON.stringify(x.id))}" aria-pressed="${validTake(s,x.id) && tid === x.id}" ${validTake(s,x.id) ? "" : "disabled"}>${poster(x)}${newMarker(s.id,x.id)}
     <div class="card-label">${esc(identityLabel(x.id))}${selected === x ? '<span class="film-badge">✓ In film</span>' : ""}</div></button>`).join("");
   return wrap(`<div class="shot-desk"><div class="viewer" id="shot-video">${display}</div>
     <article class="shot-detail">
-    <div class="row spread shot-heading"><h2><small>${esc(identityLabel(s.id))}</small> ${esc(s.title)}</h2><div class="row source-switch">${[["Storyboard","Storyboard",s.storyboard],["Previs","Pre-vis",s.previs],["Take","Takes",s.takes.length]].map(([id,label,exists]) => `<button data-a="${id}" aria-pressed="${mode===id}">${label}${exists ? "" : " · missing"}</button>`).join("")}</div><div class="row shot-nav">
+    <div class="row spread shot-heading"><h2><small>${esc(identityLabel(s.id))}</small> ${esc(s.title)}</h2><div class="row source-switch">${[["Storyboard","Storyboard",s.storyboard],["Previs","Pre-vis",s.previs],["Take","Takes",s.takes.length]].map(([id,label,exists]) => `<button data-a="${id}" aria-pressed="${mode===id}">${label}${id === "Take" && s.takes.length === 1 && mode !== "Take" ? newMarker(s.id,s.takes[0].id) : ""}${exists ? "" : " · missing"}</button>`).join("")}</div><div class="row shot-nav">
     ${btn("collapse","Collapse")}<button data-a="prev" aria-label="Previous shot" ${index === 0 ? "disabled" : ""}>‹</button><button data-a="next" aria-label="Next shot" ${index === p.shots.length-1 ? "disabled" : ""}>›</button></div></div>
 
     <div class="review-controls">
-    ${mode === "Take" && !t && s.takes.length ? btn("inspect-takes","Inspect takes") : ""}
+    ${mode === "Take" && !t && s.takes.length ? btn("inspect-takes","Inspect takes" + (s.takes.length === 1 ? newMarker(s.id,s.takes[0].id) : "")) : ""}
     ${invalid ? '<p role="alert">'+filmIdentity(s)+'</p>' : ""}
     ${s.takes.some(x => !validTake(s,x.id)) ? '<p role="alert">Some take IDs are missing or ambiguous.</p>' : ""}
-    <div class="row take-now">${mode === "Take" && t ? `<strong>${esc(identityLabel(t.id))}</strong><span class="${active ? "film-badge" : "preview-badge"}">${active?"✓ In film":"Preview"}</span>
+    <div class="row take-now">${mode === "Take" && t ? `<strong>${esc(identityLabel(t.id))}${newMarker(s.id,t.id)}</strong><span class="${active ? "film-badge" : "preview-badge"}">${active?"✓ In film":"Preview"}</span>
     <small>${t.status === "changes" ? "Needs work" : esc(t.status)} · ${+Number(t.seconds).toFixed(2)}s ${Math.round(t.seconds*p.delivery.fps)!==s.frames?"· Timing differs":""}</small>` : mode === "Take" && (tid != null || s.takes.length) ? `<strong>${esc(identityLabel(tid))}</strong><span class="preview-badge">Context unavailable</span>` : ""}
     <div class="row decision-actions">${canDecide && !active ? '<button data-a="use" class="gold" data-media-required disabled>'+ (t.status==="rejected"?"Restore & use in film":"Use in film")+'</button>' : ""}
     ${canDecide ? btn("more","More") : ""}</div></div>${more}
@@ -581,7 +809,7 @@ function feedbackGroups(shot, compact = false, take = undefined) {
         (item.state ? " · " + (item.kind === "flag" ? "Flag" : "Correction") + " · " + esc(item.state) : "") + '</small><p>' + esc(item.text) + '</p><div class="row">' +
         (available ? '<button data-a="feedback-context"' + attrs + '>Open in Shots</button>' : '<small>Context unavailable</small>') +
         (actions[item.state] || []).map(action => '<button data-a="feedback-' + action +
-          '" data-item="' + item.id + '"' + (reviewReloadRequired ? " disabled" : "") + '>' +
+          '" data-item="' + item.id + '"' + (writesBlocked() ? " disabled" : "") + '>' +
           action[0].toUpperCase() + action.slice(1) + '</button>').join("") + '</div></article>';
     }).join("") : '<p class="muted">None</p>') + "</section>").join("");
 }
@@ -602,8 +830,8 @@ function filmIdentity(s) {
   return "In film <strong>" + esc(selected ? identityLabel(selected.id) : "None") + "</strong>";
 }
 function orphanDrafts() {
-  return [...drafts.values()].filter(d => d.project === pid && !context(p,d.shot,d.id)).map(d =>
-    '<section><h3>Unavailable draft target · '+esc(identityLabel(d.shot))+' · '+esc(identityLabel(d.id))+'</h3><p>Copy your text or discard this draft.</p><textarea readonly>'+esc(d.text)+'</textarea><button data-a="discard-orphan" data-key="'+esc(draftKey(d.shot,d.id))+'">Discard draft</button></section>').join("");
+  return [...drafts.values()].filter(d => d.project === pid && (!context(p,d.shot,d.id) || !find(context(p,d.shot,d.id)?.takes || [],d.id)?.path)).map(d =>
+    '<section data-stable="'+esc(draftKey(d.shot,d.id))+'"><h3>Unavailable draft target · '+esc(identityLabel(d.shot))+' · '+esc(identityLabel(d.id))+'</h3><p>Copy your text or discard this draft.</p><textarea readonly>\n'+esc(d.text)+'</textarea><button data-a="discard-orphan" data-key="'+esc(draftKey(d.shot,d.id))+'">Discard draft</button></section>').join("");
 }
 function draftKey(shot, take) { return JSON.stringify([pid, shot, take]); }
 function activeDraft() { return drafts.get(draftKey(current()?.id, tid)); }
@@ -643,26 +871,35 @@ function updateMediaControls() {
   if (composer) composer.hidden = !playable && !draft;
   const discard = $('[data-a="discard-draft"]');
   if (discard) discard.hidden = !draft;
-  for (const el of document.querySelectorAll("[data-media-required]")) el.disabled = !playable || reviewReloadRequired || saving;
+  for (const el of document.querySelectorAll("[data-media-required]")) el.disabled = !playable || writesBlocked() || outdatedMedia || saving;
   for (const id of ["#feedback-submit","#feedback-correction"]) {
     const el = $(id);
-    if (el) el.disabled = !playable || reviewReloadRequired || !draft || !creativeNonblank.test(draft.text) ||
+    if (el) el.disabled = !playable || writesBlocked() || outdatedMedia || !draft || !creativeNonblank.test(draft.text) ||
       draft.revision !== p.revision || !!draft.error || draft.reread !== undefined;
   }
 }
 function screening() {
   const f = find(p.exports, film),
     a = p.audio;
-  if (!f && !mix) mix = a.mixes[0]?.id;
-  return `<div class="grid"><div><div class="viewer">${f ? video(f.path) : "No film attached"}</div><p>Existing exports stay unchanged when you edit the shot list or choose a mix.</p></div><aside><b>PICTURE</b>
- ${f ? `<select id="film" aria-label="Film">${options(p.exports, film, (x) => x.id + " · " + x.label)}</select><p>${f.status === "rejected" ? "Rejected experiment · preview only" : p.selectedExport === film ? "✓ Selected film" : btn("export", "Select film")}</p>` : ""}
+  const m = find(a.mixes,mix);
+  const latestStems = new Map(stemEntries(a.stems));
+  return `<div class="grid"><div><div class="viewer" id="film-viewer">${f ? video(f.path) : "No film attached"}</div><p>Existing exports stay unchanged when you edit the shot list or choose a mix.</p></div><aside><b>PICTURE</b>
+ ${p.exports.length ? `<select id="film" aria-label="Film">${!f ? '<option value="" selected disabled>Previous film unavailable</option>' : ""}${options(p.exports, film, (x) => x.id + " · " + x.label)}</select><p>${!f ? "Choose a film to inspect" : f.status === "rejected" ? "Rejected experiment · preview only" : p.selectedExport === film ? "✓ Selected film" : btn("export", "Select film")}</p>` : ""}
  <hr><b>SOUND</b>${
-   a.mixes.length
-     ? `<select id="mix" aria-label="Mix">${options([...(f ? [{ id: "", label: "Embedded film audio" }] : []), ...a.mixes], mix, (x) => x.id + " · " + x.label)}</select><p>${!mix ? "Using embedded audio" : mix === a.selectedMix ? "✓ Selected mix" : btn("mix", "Select mix", "gold")}</p>
- ${mix ? '<audio id="sound" src="' + find(a.mixes, mix).path + '" ' + (f ? "" : "controls") + "></audio>" : ""}${f && mix ? "<p>Play the film to hear this mix. The player stays muted while the separate soundtrack plays.</p>" : ""}`
+   (a.mixes.length || (outdatedMedia && mix))
+     ? `<select id="mix" aria-label="Mix">${mix && !m ? '<option value="'+esc(mix)+'" selected disabled>Previous mix unavailable</option>' : ""}${options([{ id: "", label: f ? "Embedded film audio" : "Choose a mix" }, ...a.mixes], mix, (x) => x.id + " · " + x.label)}</select><p>${!mix ? (f ? "Using embedded audio" : "No mix selected") : !m ? "Previous mix unavailable" : mix === a.selectedMix ? "✓ Selected mix" : btn("mix", "Select mix", "gold")}</p>
+ ${m || (outdatedMedia && mix) ? '<audio id="sound" src="' + esc(m?.path) + '" ' + (f ? "" : "controls") + "></audio>" : ""}${f && mix ? "<p>Play the film to hear this mix. The player stays muted while the separate soundtrack plays.</p>" : ""}`
      : "<p>No mixes attached.</p>"
  }
- ${a.stems.map((x) => "<p>" + esc(x.label) + '</p><audio controls preload="none" src="' + x.path + '"></audio>').join("")}</aside></div>`;
+ ${[...screeningStems].map(([identity,stem]) => {
+    const latest = latestStems.get(identity);
+    const stale = latest?.path !== stem.path || !latest;
+    const key = esc(identity);
+    return '<div class="stem-player" data-stem="'+key+'" data-stable="' + esc(JSON.stringify(["stem",identity])) +
+      '"><p>' + esc(latest?.label ?? stem.label) + '</p><audio controls preload="none" src="' + esc(stem.path) +
+      '"></audio>' + (stale ? '<p role="status">Previous stem playback '+(latest ? 'outdated' : 'unavailable')+
+      '</p><button data-a="refresh-stem" data-stem="'+key+'">'+(latest ? 'Load current stem' : 'Dismiss unavailable stem')+'</button>' : '') + '</div>';
+  }).join("")}</aside></div>`;
 }
 function sync() {
   const v = $("video"),
@@ -747,7 +984,7 @@ function copyText(content, current) {
 }
 function reviewControls() {
   const r = p.briefReview;
-  const disabled = reviewReloadRequired;
+  const disabled = writesBlocked();
   const action = (name, label, extra = false) =>
     '<button type="button" data-a="brief-review-' + name + '"' +
     (disabled || extra ? ' disabled' : '') + '>' + label + '</button>';
@@ -763,12 +1000,12 @@ function approvalHistory() {
   const approvals = p.briefReview.approvals;
   if (!approvals.length) return "";
   return '<details class="approval-history"><summary>Approval history · ' + approvals.length + '</summary>' +
-    [...approvals].reverse().map(a => '<details><summary>Approval ' + a.number +
+    [...approvals].reverse().map(a => '<details data-stable="approval-' + a.number + '"><summary>Approval ' + a.number +
       (a === approvals.at(-1) ? ' · Latest' : '') + ' · Revision ' + a.revision +
       '</summary>' + copyText(a.creative, p) + '</details>').join("") + '</details>';
 }
 function inspectReview() {
-  if (saving || loading || editor || reviewReloadRequired || p.briefReview.status !== "inReview") return;
+  if (saving || loading || editor || writesBlocked() || p.briefReview.status !== "inReview") return;
   reviewSession = { project: pid, revision: p.revision };
   $("dialog").innerHTML = '<div class="review-inspection"><h2>Approve submitted brief?</h2>' +
     '<p>Approval records this saved creative direction.</p>' + copyText(p.briefReview.submission) +
@@ -777,7 +1014,7 @@ function inspectReview() {
   $("dialog").showModal();
 }
 async function decideBrief(action) {
-  if (loading || saving || editor || reviewReloadRequired) return;
+  if (loading || saving || editor || writesBlocked()) return;
   const project = pid, revision = p.revision;
   if (action === "approve" && (!reviewSession || reviewSession.project !== project ||
       reviewSession.revision !== revision)) return;
@@ -903,7 +1140,8 @@ function textArea(name, label, value) {
 function sectionModal(id) {
   if (loading || saving || reviewReloadRequired || (id === "questions" && p.openQuestionsReadOnly)) return;
   const [title, fields] = sections[id];
-  editor = { project: pid, revision: p.revision, id, fields, originals: {}, questions: [], nextActionTouched: false };
+  briefForm = null;
+  editor = { project: pid, revision: p.revision, id, fields, originals: {}, questions: [], questionsBaseline: p.openQuestions.slice(), nextActionTouched: false };
   let controls = "";
   if (id === "questions") {
     controls = '<div id="question-list"></div><button type="button" data-a="question-add">Add question</button>';
@@ -911,8 +1149,8 @@ function sectionModal(id) {
     controls = Object.entries(fields).map(([key, label]) =>
       textArea(key, label, key === "continuity" ? p.continuity.join("\n") : p[key] ?? "")).join("");
   }
-  $("dialog").innerHTML = '<form id="section-editor"><h2>' + title + '</h2>' + controls +
-    '<p id="editor-status" role="status"></p><div class="row spread"><button type="button" data-a="cancel">Cancel</button><button class="gold">Save</button></div></form>';
+  $("dialog").innerHTML = '<form id="section-editor"><p id="dialog-update-status" role="status">' + (updateBlocked ? 'Project updates unavailable. Saving paused.' : '') + '</p><h2>' + title + '</h2>' + controls +
+    '<p id="editor-status" role="status"></p><div class="row spread"><button type="button" data-a="cancel">Cancel</button><button class="gold"' + (writesBlocked() ? ' disabled' : '') + '>Save</button></div></form>';
   if (id === "questions") {
     for (const question of p.openQuestions) addQuestion(question);
   } else {
@@ -938,7 +1176,7 @@ function editorPatch() {
   if (!editor) return {};
   if (editor.id === "questions") {
     const list = editor.questions.map(q => q.control.value === q.displayed ? q.original : q.control.value);
-    return JSON.stringify(list) === JSON.stringify(p.openQuestions) ? {} : { openQuestions: list };
+    return JSON.stringify(list) === JSON.stringify(editor.questionsBaseline) ? {} : { openQuestions: list };
   }
   const patch = {};
   for (const [key, entry] of Object.entries(editor.originals)) {
@@ -949,19 +1187,62 @@ function editorPatch() {
   }
   return patch;
 }
+function refreshEditor(snapshot) {
+  if (editor.reloadRequired) return;
+  const patch = editorPatch(), dirty = Object.keys(patch).length || composing || editor.stale;
+  const compare = [];
+  if (editor.id === "questions") {
+    if (!dirty && JSON.stringify(editor.questionsBaseline) !== JSON.stringify(snapshot.openQuestions)) {
+      for (const q of editor.questions) q.row.remove();
+      editor.questions = [];
+      editor.questionsBaseline = snapshot.openQuestions.slice();
+      for (const question of snapshot.openQuestions) addQuestion(question);
+    } else if (JSON.stringify(editor.questionsBaseline) !== JSON.stringify(snapshot.openQuestions))
+      compare.push(["Questions",snapshot.openQuestions]);
+  } else for (const [key, entry] of Object.entries(editor.originals)) {
+    const control = $("dialog").querySelector('[name="' + key + '"]');
+    const value = snapshot[key];
+    if (!Object.hasOwn(patch,key) && !(composing && control === document.activeElement)) {
+      control.value = key === "continuity" ? value.join("\n") : value;
+      editor.originals[key] = {original:value,displayed:control.value};
+    } else if (JSON.stringify(entry.original) !== JSON.stringify(value)) compare.push([editor.fields[key],value]);
+  }
+  if (!dirty && !editor.reloadRequired) editor.revision = snapshot.revision;
+  else {
+    editor.stale = true;
+    const status = $("#editor-status");
+    editor.latest = snapshot;
+    status.innerHTML = '<p>Project changed. Compare saved wording before continuing.</p>' +
+      compare.map(([label,value]) => '<p><strong>Saved '+esc(label)+'</strong></p><p class="saved-wording">'+esc(Array.isArray(value)?value.join("\n"):value)+'</p>').join("") +
+      btn("continue-section","Continue with my wording") + (compare.length ? btn("section-use-saved","Use saved text") : "") + (editor.previousWording ? btn("section-restore-wording","Restore previous wording") : "");
+    $("dialog").querySelector("button.gold").disabled = true;
+  }
+  if (editor.id === "questions" && snapshot.openQuestionsReadOnly) editor.reloadRequired = true;
+}
 function showEditorStatus(message) {
-  $("#editor-status").textContent = message;
+  const status = $("#editor-status");
+  status.textContent = message;
+  if (editor?.previousWording) {
+    const restore = document.createElement("button");
+    restore.type = "button";
+    restore.dataset.a = "section-restore-wording";
+    restore.textContent = "Restore previous wording";
+    status.append(" ",restore);
+  }
 }
 function discardEditor() {
   if (saving || loading) return false;
-  if (editor && Object.keys(editorPatch()).length && !confirm("Discard unsaved brief edits?")) return false;
+  if (editor && (Object.keys(editorPatch()).length || editor.previousWording) && !confirm("Discard unsaved brief edits?")) return false;
   editor = null;
+  briefForm = null;
   reviewSession = null;
   $("dialog").close();
   return true;
 }
 function freezeEditor(locked) {
+  if (locked) stopUpdates();
   saving = locked;
+  if (!locked) scheduleUpdate(0);
   $("main").inert = $("nav").inert = locked;
   $("dialog").querySelectorAll("button, textarea, input").forEach(el => el.disabled = locked);
   $("#projects").disabled = locked;
@@ -973,7 +1254,7 @@ function freezeEditor(locked) {
   });
 }
 async function submitSection() {
-  if (saving || loading || reviewReloadRequired || !editor || editor.reloadRequired) return;
+  if (saving || loading || writesBlocked() || !editor || editor.reloadRequired || editor.revision !== p.revision) return;
   const patch = editorPatch();
   if (!Object.keys(patch).length) {
     editor = null;
@@ -1002,6 +1283,7 @@ async function submitSection() {
       new Promise((_, reject) => { timeout = setTimeout(() => { controller.abort(); reject(Error("Save timed out.")); }, 10000); })
     ]);
     if (editor !== session || pid !== session.project) return;
+    if (result.revision !== session.revision + 1) throw Error("Unexpected save revision.");
     installProject(result);
     editor = null;
     $("dialog").close();
@@ -1010,7 +1292,7 @@ async function submitSection() {
     session.reloadRequired = true;
     showEditorStatus(err.message + " The server may have saved the change. Copy your draft before reloading the project.");
     const status = $("#editor-status");
-    if (!status.querySelector("button")) {
+    if (!status.querySelector('[data-a="reload"]')) {
       const reload = document.createElement("button");
       reload.type = "button";
       reload.dataset.a = "reload";
@@ -1020,12 +1302,13 @@ async function submitSection() {
   } finally {
     clearTimeout(timeout);
     freezeEditor(false);
-    if (editor?.reloadRequired) $("dialog").querySelector('button.gold').disabled = true;
+    if (editor?.reloadRequired || editor?.stale) $("dialog").querySelector('button.gold').disabled = true;
   }
 }
 function modal(op) {
-  if (loading || saving || reviewReloadRequired) return;
+  if (loading || saving || writesBlocked()) return;
   const s = op === "edit" ? current() : null;
+  briefForm = {project:pid,revision:p?.revision,shot:s?.id};
   const input = (name, label, value = "", type = "text") =>
     `<label>${label}<input required type="${type}" name="${name}" value="${esc(value)}"></label>`;
   const area = (name, label, value) =>
@@ -1033,7 +1316,7 @@ function modal(op) {
   $("dialog").innerHTML =
     `<form id="${op}"><h2>${{ new: "New project", edit: "Edit shot", add: "New shot", brief: "Edit brief" }[op]}</h2>
  ${op === "new" ? input("title", "Title") + input("project", "Folder ID · lowercase, hyphens allowed") + input("fps", "Frames per second", 24, "number") + input("seconds", "Target seconds", 60, "number") + area("brief", "Brief", "") : input("title", "Shot title", s?.title) + input("frames", "Frames at " + p.delivery.fps + " fps", s?.frames || 3 * p.delivery.fps, "number") + area("direction", "Action and camera", s?.direction)}
- <div class="row spread"><button type="button" data-a="cancel">Cancel</button><button class="gold">Save</button></div></form>`;
+ <p id="shot-form-status" role="status"></p><div class="row spread"><button type="button" data-a="cancel">Cancel</button><button class="gold">Save</button></div></form>`;
   const originals = op === "edit" ? { title: s.title, direction: s.direction } : {};
   initialEditor = Object.fromEntries(
     Object.entries(originals).map(([key, original]) => [
@@ -1046,21 +1329,34 @@ document.onclick = async (e) => {
   const a = e.target.closest("[data-a]")?.dataset.a;
   if (!a) return;
   if (saving) return;
+  if (pressedRevision !== undefined && pressedRevision !== p?.revision) { pressedRevision = undefined; return; }
+  pressedRevision = undefined;
   if (a === "reload") return load(pid || $("#projects").value);
   if (loading) return;
   if (a === "cancel") return discardEditor();
+  if (a === "refresh-stem") {
+    const control = e.target.closest("[data-a]");
+    const id = control.dataset.stem;
+    const latest = new Map(stemEntries(p.audio.stems)).get(id);
+    const player = control.closest(".stem-player")?.querySelector("audio");
+    if (player) { player.pause(); player.remove(); }
+    if (latest) screeningStems.set(id,latest);
+    else screeningStems.delete(id);
+    render(true);
+    return;
+  }
   if (a === "discard-orphan") {
     if (confirm("Discard this draft?")) { drafts.delete(e.target.closest("[data-a]").dataset.key); render(); }
     return;
   }
   if (a === "discard-draft") {
-    if (confirm("Discard this draft?")) { drafts.delete(draftKey(current().id,tid)); render(); }
+    if (confirm("Discard this draft?")) { drafts.delete(draftKey(current().id,tid)); const text = $("#feedback-text"); if (text) text.value = ""; render(); }
     return;
   }
   if (a === "continue-draft") {
     const draft = activeDraft();
-    if (draft?.reread === p.revision && mediaReady && validTake(current(),tid)) {
-      drafts.set(draftKey(current().id,tid),newDraft(current(),tid,draft.text)); render();
+    if (!writesBlocked() && !outdatedMedia && draft?.reread === p.revision && mediaReady && validTake(current(),tid)) {
+      drafts.set(draftKey(current().id,tid),newDraft(current(),tid,draft.text)); render(true);
     }
     return;
   }
@@ -1070,6 +1366,39 @@ document.onclick = async (e) => {
     return action === "inspect" ? inspectReview() : decideBrief(action);
   }
   if (editor) {
+    if (a === "section-use-saved" || a === "section-restore-wording") {
+      if (writesBlocked() || editor.reloadRequired) return;
+      const previous = editorPatch();
+      const values = a === "section-use-saved" ? Object.fromEntries(Object.keys(previous).map(key => [key,p[key]])) : editor.previousWording;
+      if (!values) return;
+      editor.previousWording = previous;
+      if (editor.id === "questions") {
+        for (const q of editor.questions) q.row.remove();
+        editor.questions = [];
+        for (const value of values.openQuestions || p.openQuestions) addQuestion(value);
+      } else for (const [key,value] of Object.entries(values)) {
+        const control = $("dialog").querySelector('[name="' + key + '"]');
+        control.value = Array.isArray(value) ? value.join("\n") : value;
+      }
+      editor.stale = true; refreshEditor(p);
+      return;
+    }
+    if (a === "continue-section") {
+      if (writesBlocked() || editor.reloadRequired || !editor.stale) return;
+      editor.revision = p.revision;
+      if (editor.id === "questions") {
+        editor.questionsBaseline = p.openQuestions.slice();
+      } else for (const key of Object.keys(editor.originals)) {
+        const original = p[key];
+        const displayed = (Array.isArray(original) ? original.join("\n") : original).replace(/\r\n?/g,"\n");
+        editor.originals[key] = {original,displayed};
+      }
+      editor.stale = false;
+      $("dialog").querySelector("button.gold").disabled = false;
+      showEditorStatus("Continue editing, then save separately.");
+
+      return;
+    }
     if (a === "question-add") addQuestion("", true);
     else if (a === "question-remove") {
       const row = e.target.closest(".question-row");
@@ -1077,7 +1406,7 @@ document.onclick = async (e) => {
       row.remove();
     } else if (!discardEditor()) return;
     if (a.startsWith("question-")) {
-      if (!editor.reloadRequired) showEditorStatus(Object.keys(editorPatch()).length ? "Unsaved edits" : "");
+      if (!editor.reloadRequired && !editor.stale) showEditorStatus(Object.keys(editorPatch()).length ? "Unsaved edits" : "");
       return;
     }
   }
@@ -1090,18 +1419,20 @@ document.onclick = async (e) => {
     const raw = e.target.closest("[data-a]").dataset.take;
     const target = a === "chosen" ? selectedTake(s)?.id : raw ? JSON.parse(raw) : null;
     if (typeof target !== "string" || !context(p, s.id, target)) return notify("Take target is missing or ambiguous.");
+    outdatedMedia = false;
+    newTakes.delete(takeKey(s.id,target));
     tid = target; mode = "Take"; moreOpen = false; setPreference(s,mode);
     render();
     $('.take-card[aria-pressed="true"]')?.focus?.({preventScroll: true});
     return;
   }
-  if (a === "more") { moreOpen = !moreOpen; return render(); }
+  if (a === "more") { if (outdatedMedia) return; moreOpen = !moreOpen; return render(); }
   if (pickerOps.includes(a)) {
     if (a === "undo") {
       if (!current() || !undoEdit || undoEdit.shot !== current()?.id || undoEdit.revision !== p.revision) return;
       return save(a, {id: undoEdit.id}).catch(err => notify(err.message));
     }
-    if (!expanded || !current() || mode !== "Take" || !validTake(current(), tid) || (a === "use" && !mediaReady)) return;
+    if (!expanded || !current() || mode !== "Take" || !validTake(current(), tid) || outdatedMedia || (a === "use" && !mediaReady)) return;
     return save(a, {id: tid}).catch(err => notify(err.message));
   }
   if (a === "feedback-context") {
@@ -1112,11 +1443,13 @@ document.onclick = async (e) => {
     if (!s) return;
     if (tab !== 0 || current() !== s) clearUndo();
     moreOpen = false;
+    outdatedMedia = false;
     tab = 0;
     index = p.shots.indexOf(s); expanded = true; unavailableShot = undefined;
     tid = take ?? chosen(s)?.id;
     mode = take == null ? startingMode(s) : "Take";
     historyOpen = take == null;
+    if (mode === "Take") newTakes.delete(takeKey(s.id,tid));
     render();
     revealTile();
     return;
@@ -1127,19 +1460,22 @@ document.onclick = async (e) => {
   if (a.startsWith("tab")) {
     const next = +a.slice(3);
     if (tab === 2 && next !== tab) questionIndex = 0;
-    if (tab !== next) { clearUndo(); if (next === 0) expanded = false; }
+    if (tab !== next) { outdatedMedia = false; clearUndo(); if (next === 0) expanded = false; }
     moreOpen = false;
     tab = next;
   }
   else if (a === "collapse") return collapse();
   else if (a.startsWith("preset-")) {
+    outdatedMedia = false;
     preset = a.slice(7);
     if (expanded && current()) followSource(current());
     moreOpen = false; render(); if (expanded) revealTile(); return;
   }
   else if (a === "inspect-takes") {
+    outdatedMedia = false;
     tid = selectedTake(current())?.id ?? current().takes.at(-1)?.id;
     mode = "Take"; moreOpen = false;
+    newTakes.delete(takeKey(current().id,tid));
   }
   else if (a.startsWith("jump")) return jump(+a.slice(4),true);
   else if (["prev", "next"].includes(a))
@@ -1147,12 +1483,14 @@ document.onclick = async (e) => {
       Math.max(0, Math.min(p.shots.length - 1, index + (a === "next" ? 1 : -1))),
     );
   else if (sourceModes.includes(a)) {
+    outdatedMedia = false;
     if (a === "Take" && tid === undefined) tid = selectedTake(current())?.id ?? current().takes.at(-1)?.id;
     mode = a; setPreference(current(),a); moreOpen = false;
+    if (mode === "Take") newTakes.delete(takeKey(current().id,tid));
   }
   else if (["select", "mix", "export"].includes(a))
-    return save(a, { id: a === "mix" ? mix : a === "export" ? film : tid });
-  else if (expanded && current() && mode === "Take" && validTake(current(), tid) &&
+    return !outdatedMedia && save(a, { id: a === "mix" ? mix : a === "export" ? film : tid });
+  else if (!outdatedMedia && expanded && current() && mode === "Take" && validTake(current(), tid) &&
       (current().selected == null || selectedTake(current())))
     return save("review", { id: tid, status: a }).catch(err => notify(err.message));
   render();
@@ -1170,7 +1508,7 @@ document.onchange = (e) => {
       if (grid) grid.scrollTop = gridScroll;
     };
     setPreference(p.shots[i],v);
-    if (expanded && index === i) { mode = v; if (v==="Take" && tid===undefined) tid = selectedTake(current())?.id; moreOpen = false; }
+    if (expanded && index === i) { outdatedMedia = false; mode = v; if (v==="Take" && tid===undefined) tid = selectedTake(current())?.id; moreOpen = false; }
     if (expanded && index !== i) {
       const oldGrid = $("#shot-list");
       if (oldGrid) {
@@ -1192,10 +1530,12 @@ document.onchange = (e) => {
     case "projects":
       return load(v);
     case "film":
+      outdatedMedia = false;
       film = v;
       mix = "";
       break;
     case "mix":
+      outdatedMedia = false;
       mix = v;
       break;
     default:
@@ -1205,8 +1545,10 @@ document.onchange = (e) => {
 };
 document.onsubmit = async (e) => {
   e.preventDefault();
-  if (saving || loading || reviewReloadRequired) return;
+  if (saving || loading || writesBlocked() || (pressedRevision !== undefined && pressedRevision !== p?.revision)) return;
   if (e.target.id === "section-editor") return submitSection();
+  pressedRevision = undefined;
+  if (briefForm && e.target.id !== "feedback-editor" && (briefForm.project !== pid || briefForm.revision !== p?.revision)) return;
   const op = e.target.id,
     d = Object.fromEntries(new FormData(e.target));
   try {
@@ -1220,7 +1562,7 @@ document.onsubmit = async (e) => {
       await load(d.project);
     } else if (op === "feedback-editor") {
       const draft = activeDraft();
-      if (!mediaReady || mode !== "Take" || draft?.revision !== p.revision || draft?.error || draft?.reread !== undefined) return;
+      if (outdatedMedia || !mediaReady || mode !== "Take" || draft?.revision !== p.revision || draft?.error || draft?.reread !== undefined) return;
       const note = d.note.replace(/^[\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/g, "");
       if (!draft || !note || [...note].length > 4000) throw Error("Enter feedback text (up to 4000 characters).");
       const op = e.submitter?.value === "correction" ? "correction" : "note";
@@ -1237,6 +1579,7 @@ document.onsubmit = async (e) => {
       await save(op === "edit" ? "plan" : "add", { ...d, frames: +d.frames });
       if (op === "add") jump(p.shots.length - 1);
     }
+    briefForm = null;
     $("dialog").close();
   } catch (err) {
     alert(err.message);
@@ -1253,10 +1596,10 @@ document.oninput = (e) => {
   }
   if (!editor || saving) return;
   if (e.target.name === "nextAction") editor.nextActionTouched = true;
-  if (!editor.reloadRequired) showEditorStatus(Object.keys(editorPatch()).length ? "Unsaved edits" : "");
+  if (!editor.reloadRequired && !editor.stale) showEditorStatus(Object.keys(editorPatch()).length ? "Unsaved edits" : "");
 };
 $("dialog").oncancel = (e) => {
-  if (saving || editor || reviewSession) { e.preventDefault(); discardEditor(); }
+  if (saving || editor || reviewSession || briefForm) { e.preventDefault(); discardEditor(); }
 };
 document.onkeydown = e => {
   if (saving || loading || tab !== 0 || !expanded || e.altKey || e.ctrlKey || e.shiftKey || e.metaKey || $("dialog").open) return;
@@ -1267,10 +1610,18 @@ document.onkeydown = e => {
   else if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); jump(index+(e.key==="ArrowRight"?1:-1)); }
 };
 window.onbeforeunload = (e) => {
-  if (saving || drafts.size || (editor && Object.keys(editorPatch()).length)) {
+  if (saving || drafts.size || (editor && (Object.keys(editorPatch()).length || editor.previousWording))) {
     e.preventDefault();
     e.returnValue = "";
   }
 };
 window.onunhandledrejection = (e) => notify(e.reason.message);
 load();
+if (document.addEventListener) {
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) scheduleUpdate(0); });
+  window.addEventListener("online", () => scheduleUpdate(0));
+  document.addEventListener("pointerdown", () => { pressedRevision = p?.revision; }, true);
+  document.addEventListener("keydown", () => { pressedRevision = p?.revision; }, true);
+  document.addEventListener("compositionstart", () => { composing = true; });
+  document.addEventListener("compositionend", () => { composing = false; });
+}

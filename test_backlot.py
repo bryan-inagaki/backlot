@@ -81,6 +81,170 @@ class Brief(unittest.TestCase):
         return self.cli("brief", "update", "test", "--revision", str(n),
                         payload=json.dumps(patch, ensure_ascii=False).encode())
 
+    def test_studio_external_updates_guard_revision_and_opening(self):
+        project = b.public("test", b.load("test"))[0]
+        script = r"""
+const fs = require("node:fs"), vm = require("node:vm");
+const snapshot = JSON.parse(fs.readFileSync(0,"utf8"));
+const nodes = new Map();
+let answer, finish;
+const document = {
+  querySelector(key) {
+    if (!nodes.has(key)) nodes.set(key,{});
+    return nodes.get(key);
+  },
+  querySelectorAll(){return [];}
+};
+const ctx = vm.createContext({document,window:{},snapshot,AbortController,
+  fetch: async url => ({ok:true,json:async () => {
+    if (url === "/projects") return [{id:"test",title:"Test"}];
+    if (answer === "hold") return new Promise(resolve => {finish=resolve;});
+    if (answer === "offline") throw Error("offline");
+    return answer;
+  }}),
+  answerWith: value => {answer=value;}, finishRead: async value => {
+    await new Promise(resolve=>setImmediate(resolve)); finish(value);
+  },
+  setTimeout(){},clearTimeout(){},structuredClone,confirm:()=>true});
+const source = fs.readFileSync(process.argv[1],"utf8");
+vm.runInContext(source,ctx);
+(async () => {
+  await new Promise(resolve=>setImmediate(resolve));
+  await vm.runInContext(`
+    (async()=>{
+      p=structuredClone(snapshot);pid="test";
+      tab=2;loading=false;
+      render = ()=>{};
+      notify = ()=>{};
+      const before=p;
+      answerWith({...p,revision:p.revision+2,brief:"external"});
+      await checkUpdates();
+      if(p.brief!=="external" || p.revision!==before.revision+2) throw Error("skipped revision not applied");
+      const trusted=p;
+      answerWith({...trusted,brief:"equal"});
+      await checkUpdates();
+      if(p!==trusted) throw Error("equal revision changed content");
+      answerWith({...trusted,revision:trusted.revision-1});
+      await checkUpdates();
+      if(!updateBlocked || p!==trusted) throw Error("regressed revision accepted");
+      answerWith({...trusted,revision:trusted.revision+1,project:"wrong"});
+      await checkUpdates();
+      if(!updateBlocked || p!==trusted) throw Error("wrong project accepted");
+      answerWith({...trusted,revision:trusted.revision+1,shots:[{frames:1,takes:[],notes:[]}]});
+      await checkUpdates();
+      if(!updateBlocked || p!==trusted) throw Error("invalid snapshot accepted");
+      answerWith({...trusted,revision:trusted.revision+1,feedback:undefined});
+      await checkUpdates();
+      if(!updateBlocked || p!==trusted) throw Error("incomplete feedback snapshot accepted");
+      const invalidMedia={...trusted,revision:trusted.revision+1,
+        exports:[{id:{forged:true},label:"Bad",status:"approved",path:null}]};
+      answerWith(invalidMedia);
+      await checkUpdates();
+      if(!updateBlocked || p!==trusted) throw Error("invalid media identity accepted");
+      answerWith({...trusted,revision:trusted.revision+1,selectedExport:"missing"});
+      await checkUpdates();
+      if(!updateBlocked || p!==trusted) throw Error("invalid saved selection accepted");
+      const invalidUrl={...trusted,revision:trusted.revision+1,
+        references:[{label:"Bad",path:"https://example.invalid/clip.jpg"}]};
+      answerWith(invalidUrl);
+      await checkUpdates();
+      await load("test");
+      if(!updateBlocked || p!==trusted) throw Error("explicit reload bypassed background media validation");
+      answerWith(trusted);
+      await checkUpdates();
+      if(updateBlocked || p!==trusted) throw Error("valid equal revision failed recovery");
+      answerWith({...trusted,revision:trusted.revision-1});
+      await load("test");
+      if(!updateBlocked || p!==trusted) throw Error("explicit regressed load did not suspend writes");
+      answerWith(trusted); await checkUpdates();
+      answerWith({...trusted,revision:trusted.revision+1,references:[{label:"Bad",path:"/private.jpg"}]});
+      await load("test");
+      if(!updateBlocked || p!==trusted) throw Error("unblocked explicit reload accepted invalid media");
+      answerWith(trusted); await checkUpdates();
+      reviewReloadRequired=true;
+      answerWith("offline");
+      await checkUpdates();
+      if(!updateBlocked || !reviewReloadRequired) throw Error("disconnect did not lock writes");
+      answerWith("hold");
+      const pending=checkUpdates();
+      await Promise.resolve(); await Promise.resolve();
+      stopUpdates();
+      await finishRead({...trusted,revision:trusted.revision+3});
+      await pending;
+      if(!updateBlocked || p!==trusted) throw Error("obsolete result installed");
+      answerWith({...trusted,revision:trusted.revision+4});
+      await checkUpdates();
+      if(updateBlocked || !reviewReloadRequired || p.revision!==trusted.revision+4)
+        throw Error("automatic recovery cleared explicit save lock");
+      reviewReloadRequired=false;
+      tab=1;
+      const path1="/media/test/"+"a".repeat(64),path2="/media/test/"+"b".repeat(64);
+      film=undefined;mix="";
+      answerWith({...p,revision:p.revision+1,audio:{...p.audio,mixes:[{id:"mix",label:"First mix",path:path1}]}});
+      await checkUpdates();
+      if(updateBlocked || mix || !screening().includes("Choose a mix") || screening().includes('id="sound"'))
+        throw Error("first arrival automatically selected mix");
+      answerWith({...p,revision:p.revision+1,exports:[{id:"film",label:"Legacy export",status:"approved",path:path1,mix:""}]});
+      await checkUpdates();
+      if(updateBlocked || p.exports[0].mix!=="") throw Error("empty optional export mix rejected");
+      const stems=[{id:"changed",label:"Music",path:path1},{label:"Legacy stem",path:path1}];
+      p={...p,audio:{...p.audio,stems}};
+      screeningStems=new Map(stemEntries(stems));
+      answerWith({...p,revision:p.revision+1,audio:{...p.audio,stems:[{id:"changed",label:"Music",path:path2}]}});
+      await checkUpdates();
+      const screen=screening();
+      if(updateBlocked || !screen.includes("Previous stem playback outdated") ||
+         !screen.includes("Previous stem playback unavailable") || !screen.includes(path1) ||
+         !screen.includes("Legacy stem")) throw Error("stem updates did not preserve and identify older playback");
+      const creative=creativeContent(p);
+      p={...p,briefReview:{...p.briefReview,approvals:[{number:1,revision:1,creative},{number:2,revision:2,creative}]}};
+      const history=approvalHistory();
+      if(!history.includes('data-stable="approval-1"') || !history.includes('data-stable="approval-2"') ||
+         history.indexOf('approval-2')>history.indexOf('approval-1'))
+        throw Error("approval history lost stable identity for newly prepended approvals");
+      p={...p,briefReview:{...p.briefReview,approvals:[]}};
+      tab=0; expanded=true; index=0; tid=undefined; mode="Take";
+      const empty={id:"s",title:"Shot",direction:"",frames:24,takes:[],selected:null,notes:[]};
+      p={...p,shots:[empty]};
+      answerWith({...p,revision:p.revision+1,shots:[{...empty,takes:[{id:"first",seconds:1,status:"unreviewed",path:path1}]}]});
+      await checkUpdates();
+      const shotMarkup=shots();
+      if(updateBlocked || !shotMarkup.includes('data-a="inspect-takes"') ||
+         !shotMarkup.includes("Inspect takes<span") || shotMarkup.includes('id="takes"'))
+        throw Error("first arrival did not expose an individual New marker without a strip");
+      tid="first"; outdatedMedia=true;
+      drafts.set(draftKey("s","first"),newDraft(current(),"first","discard me"));
+      $("#feedback-text").value="discard me";
+      await document.onclick({target:{closest:()=>({dataset:{a:"discard-draft"}})}});
+      if(activeDraft() || $("#feedback-text").value) throw Error("discard retained outdated draft text");
+      outdatedMedia=false;
+      const previous=p;
+      const more={...current(),takes:[...current().takes,{id:"second",seconds:1,path:path2}]};
+      answerWith({...p,revision:p.revision+1,shots:[more]});
+      await load("test");
+      if(updateBlocked || p===previous || !newTakes.has(takeKey("s","second")))
+        throw Error("explicit same-project load missed unseen take or legacy absent review status");
+      answerWith({...p,revision:p.revision+1,shots:[{...current(),takes:[...current().takes,{id:"third",seconds:1,status:"legacy-review",path:path2}]}]});
+      await checkUpdates();
+      if(updateBlocked || current().takes.at(-1).status!=="legacy-review")
+        throw Error("legacy unknown take review state blocked automatic update");
+      const firstOrphan=newDraft(current(),"gone-a","first retained wording");
+      const secondOrphan=newDraft(current(),"gone-b","second retained wording");
+      drafts.set(draftKey("s","gone-a"),firstOrphan); drafts.set(draftKey("s","gone-b"),secondOrphan);
+      const orphans=orphanDrafts();
+      if(!orphans.includes('data-stable="'+esc(draftKey("s","gone-a"))+'"') ||
+         !orphans.includes('data-stable="'+esc(draftKey("s","gone-b"))+'"'))
+        throw Error("orphan draft sections lack exact stable target identities");
+
+
+    })()
+  `,ctx);
+})().catch(err=>{console.error(err);process.exitCode=1;});
+"""
+        result = subprocess.run(["node", "-e", script, str(b.ROOT / "web/app.js")],
+                                input=json.dumps(project).encode(), capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+
     def test_brief_review_lifecycle(self):
         def cli(action, revision):
             return self.cli("brief", action, "test", "--revision", str(revision))
@@ -421,7 +585,7 @@ class Brief(unittest.TestCase):
 const fs = require("node:fs"), vm = require("node:vm");
 const project = JSON.parse(fs.readFileSync(0, "utf8"));
 const nodes = new Map(), requests = [], reads = [];
-for (const take of project.shots[1].takes) take.path = "/fixture.mp4";
+for (const take of project.shots[1].takes) take.path = "/media/test/"+"a".repeat(64);
 let player, mediaReplacement;
 const sourceControls = new Map();
 function rebuildSourceControls(html) {
@@ -478,7 +642,7 @@ const document = {
     if (!nodes.has(key)) nodes.set(key, {});
     return nodes.get(key);
   },
-  createElement() {return {querySelector(){return {children:[{html:this.innerHTML}]};}};},
+  createElement(tag) {return tag === "template" ? {set innerHTML(html){this.content={html};}} : {querySelector(){return {children:[{html:this.innerHTML}]};}};},
   querySelectorAll(selector) {
     if (selector === "[data-media-required]") return main.html?.includes('data-a="use"') ? [useButton] : [];
     return [];
@@ -544,6 +708,9 @@ const context = vm.createContext({document, window:{}, project, AbortController,
   },
   setTimeout() {}, clearTimeout() {}});
 vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
+// This fixture stores markup instead of real DOM nodes. Model an in-place patch
+// without replacing its existing media fixture. Browser checks cover node identity.
+vm.runInContext("patchChildren = (parent, replacement) => { parent.html = replacement.html; }", context);
 (async () => {
   await new Promise(resolve => setImmediate(resolve));
   await vm.runInContext(`
@@ -551,6 +718,17 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
       const click = dataset => document.onclick({target:{closest:() => ({dataset})}});
       if (expanded || preset !== "Mix" || !$("main").innerHTML.includes("shot-grid") ||
           $("main").innerHTML.includes('id="shot-video"')) throw Error("Initial grid was expanded");
+      const originalPatch=patchChildren;
+      let restoredFocus=false;
+      const movedControl={isConnected:true,focus(options) {
+        restoredFocus=options.preventScroll;document.activeElement=this;
+      }};
+      document.activeElement=movedControl;
+      patchChildren=(parent,replacement)=>{originalPatch(parent,replacement);document.activeElement=null;};
+      render(true);
+      patchChildren=originalPatch;
+      if(!restoredFocus || document.activeElement!==movedControl)
+        throw Error("in-place render lost focus when a control moved");
       const openingRevision = p.revision;
       await click({a:"jump1"});
       if (!expanded || tid !== "a") throw Error("Default film pick unavailable");
@@ -867,21 +1045,21 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
       await click({a:"tab0"});
       if (tid!=="solo" || !$("main").innerHTML.includes("Take context unavailable")) throw Error("Vanished preview silently retargeted");
       await click({a:"reload"});
-      project.shots.push({...single,id:"empty",takes:[],selected:null,storyboard:"/board.jpg"});
+      project.shots.push({...single,id:"empty",takes:[],selected:null,storyboard:"/media/test/"+"b".repeat(64)});
       project.revision++;
       await click({a:"reload"});
       await click({a:"jump1"});
       if (tid!==undefined || mode!=="Storyboard") throw Error("Empty shot remembers another take");
-      project.shots[1].takes=[{id:"first",status:"unreviewed",path:"/first.mp4",seconds:1}];
+      project.shots[1].takes=[{id:"first",status:"unreviewed",path:"/media/test/"+"c".repeat(64),seconds:1}];
       project.revision++;
       await click({a:"reload"});
       if (mode!=="Storyboard") throw Error("Attachment changed reference view");
       await click({a:"Take"});
       if (tid!=="first" || !$("main").innerHTML.includes("Notes on first") || !currentPlayer()) throw Error("First attached take unreachable");
       project.shots[1].takes=[
-        {id:"duplicate",status:"approved",path:"/wrong.mp4",seconds:1},
-        {id:"unique",status:"approved",path:"/right.mp4",seconds:1},
-        {id:"duplicate",status:"unreviewed",path:"/duplicate.mp4",seconds:1}];
+        {id:"duplicate",status:"approved",path:"/media/test/"+"d".repeat(64),seconds:1},
+        {id:"unique",status:"approved",path:"/media/test/"+"e".repeat(64),seconds:1},
+        {id:"duplicate",status:"unreviewed",path:"/media/test/"+"f".repeat(64),seconds:1}];
       project.revision++;
       await click({a:"reload"});
       await click({a:"jump0"});
@@ -889,11 +1067,11 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
       await click({a:"inspect-takes"});
       if (tid!=="duplicate" || currentPlayer() || !$("main").innerHTML.includes("Take context unavailable")) throw Error("Ambiguous default displayed another take");
       await click({a:"preview",take:JSON.stringify("unique")});
-      if (!currentPlayer() || !$("main").innerHTML.includes("/right.mp4")) throw Error("Unique take unavailable");
+      if (!currentPlayer() || !$("main").innerHTML.includes("/media/test/"+"e".repeat(64))) throw Error("Unique take unavailable");
       for (const status of [undefined,"legacy-review"]) {
         project.shots[1].takes=[
-          {id:"legacy",status,path:"/legacy.mp4",seconds:1},
-          {id:"unique",status:"approved",path:"/right.mp4",seconds:1}];
+          {id:"legacy",status,path:"/media/test/"+"0".repeat(64),seconds:1},
+          {id:"unique",status:"approved",path:"/media/test/"+"e".repeat(64),seconds:1}];
         project.shots[1].selected="legacy";
         project.revision++;
         await click({a:"reload"});
@@ -1596,7 +1774,7 @@ const document = {
   querySelectorAll() { return []; },
 };
 const context = vm.createContext({
-  document, window: {}, project, fields,
+  document, window: {}, project, fields, status,
   setHold: () => { hold = true; },
   completeSave: () => finishSave(),
   malformedSave: () => finishSave(null),
@@ -1694,6 +1872,11 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
       await uncertain;
       if (saving || !editor.reloadRequired || fields.brief.value !== "recoverable")
         throw Error("timeout lost draft");
+      const recoveryMessage=status.textContent;
+      refreshEditor({...p,revision:p.revision+1,brief:"committed elsewhere"});
+      if(!editor.reloadRequired || fields.brief.value!=="recoverable" || status.textContent!==recoveryMessage)
+        throw Error("automatic update replaced uncertain save recovery");
+
       await document.onsubmit(event);
       await load("missing");
       if (!editor || fields.brief.value !== "recoverable") throw Error("failed reload lost draft");
@@ -1734,6 +1917,33 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
       await wrongSave;
       if (p !== beforeMalformed || !editor?.reloadRequired || fields.brief.value !== "wrong project draft")
         throw Error("Wrong-project brief save lost draft or installed wrong project");
+      discardEditor();
+      const action = a => document.onclick({target:{closest:()=>({dataset:{a}})}});
+      sectionModal("concept");
+      const clean = {...p,revision:p.revision+1,brief:"clean refreshed"};
+      refreshEditor(clean); p=clean;
+      if (editor.revision !== p.revision || fields.brief.value !== "clean refreshed")
+        throw Error("clean brief editor did not adopt snapshot and baseline");
+      fields.brief.value = "local draft";
+      const competing = {...p,revision:p.revision+1,brief:"external draft"};
+      refreshEditor(competing); p=competing;
+      if (!editor.stale || fields.brief.value !== "local draft" || !status.innerHTML.includes("external draft"))
+        throw Error("competing brief lost draft or saved wording");
+      await action("section-use-saved");
+      if (fields.brief.value !== "external draft" || editor.previousWording.brief !== "local draft")
+        throw Error("using saved wording lost the previous draft");
+      await action("continue-section");
+      fields.brief.value = "combined wording";
+      document.oninput({target:{name:"brief"}});
+      if (editor.previousWording.brief !== "local draft") throw Error("typing lost recoverable wording");
+      await action("section-restore-wording");
+      if (fields.brief.value !== "local draft" || !editor.stale)
+        throw Error("could not recover previous wording and reconcile");
+      const later = {...p,revision:p.revision+1,brief:"later wording"};
+      refreshEditor(later); p=later;
+      if (fields.brief.value !== "local draft" || !status.innerHTML.includes("later wording"))
+        throw Error("repeated conflict failed to preserve draft");
+
     })()
   `, context);
   console.log(JSON.stringify(saves));
@@ -1776,6 +1986,7 @@ let server = records[0], deadline, writes = [], reads = [], complete;
 const nodes = new Map(), dialog = {
   open: false, showModal() { this.open = true; }, close() { this.open = false; },
   querySelectorAll() { return []; },
+  createElement(){return {set innerHTML(html){this.content={html};}};},
 };
 const document = {
   querySelector(key) {
@@ -1783,6 +1994,7 @@ const document = {
     if (!nodes.has(key)) nodes.set(key, {});
     return nodes.get(key);
   }, querySelectorAll() { return []; },
+  createElement(){return {set innerHTML(html){this.content={html};}};},
 };
 const context = vm.createContext({
   document, window: {}, records, whitespaceCases, AbortController, TextEncoder,
@@ -1812,6 +2024,8 @@ const context = vm.createContext({
   clearTimeout() {},
 });
 vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
+// Model markup updates in the existing DOM-free fixture.
+vm.runInContext("patchChildren = (parent,replacement) => { parent.innerHTML = replacement.html; }", context);
 (async () => {
   await new Promise(resolve => setImmediate(resolve));
   await vm.runInContext(`
@@ -1903,6 +2117,7 @@ const document = {
     return nodes.get(key);
   },
   querySelectorAll() { return []; },
+  createElement(){return {set innerHTML(html){this.content={html};}};},
 };
 let deadline, writes = 0, hung = false, readingBody = false;
 const context = vm.createContext({
@@ -1923,6 +2138,8 @@ const context = vm.createContext({
   clearTimeout() {},
 });
 vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
+// Model markup updates in the existing DOM-free fixture.
+vm.runInContext("patchChildren = (parent,replacement) => { parent.innerHTML = replacement.html; }", context);
 (async () => {
   await new Promise(resolve => setImmediate(resolve));
   await vm.runInContext(`

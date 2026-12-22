@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Summit Point · Updates · Mock 1</title>
+<link rel="stylesheet" href="/style.css">
+<header><div class="brand"><i></i>Backlot</div><span class="sep"></span>Summit Point <small>MOCK</small><button id="brief">Brief</button><span id="sync" role="status"></span>
+<div id="sim"><button id="arrive">+ Take</button><button id="feedback">+ Note</button><button id="link">Disconnect</button><button id="reset">Reset</button></div></header>
+<main><section id="overview"><div class="bar"><h1>Shots</h1><span id="counts"></span><div id="views" role="group" aria-label="Sequence view"><button data-lens="mix" title="Your saved view for each shot" aria-pressed="true"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 17.5h7 M17.5 14v7"/></svg>My mix</button><button data-lens="storyboard" title="Storyboard frames for the sequence" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 5h20v14H2z M2 15l6-5 5 5 4-3 5 4 M15 9h.1"/></svg>Boards</button><button data-lens="previs" title="Pre-vis clips for the sequence" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2l9 5v10l-9 5-9-5V7z M3 7l9 5 9-5 M12 12v10"/></svg>Pre-vis</button><button data-lens="takes" title="The take chosen for each shot" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h18v14H3z M8 12l3 3 5-6"/></svg>Film picks</button></div></div><section id="desk" aria-label="Shot review" hidden>
+<div id="screen"></div>
+<article>
+<div class="title"><h2></h2><button id="collapse" title="Collapse player (Esc)">⌃ &nbsp; Collapse</button></div>
+<div id="modes" role="group" aria-label="View"><button data-mode="storyboard">Storyboard</button><button data-mode="previs">Pre-vis</button><button data-mode="takes" aria-pressed="true">Takes</button></div><div id="decision"></div><div id="takes"></div><p id="reference" hidden></p>
+<form><div class="line"><label for="draft">Notes</label><button type="button" id="continue" hidden></button></div><p id="why" hidden></p><div class="entry"><textarea rows="1" id="draft" placeholder="Leave a note…" required></textarea><button class="post">Save note</button><button id="correction" class="post">Request correction</button></div><div id="notes"></div></form></article></section>
+<div id="scroller"><div id="grid">Loading shots…</div></div></section></main><dialog><div class="bar"><h2>Creative brief</h2><button id="close">Close ✕</button></div>
+<label for="copy">Opening direction</label><textarea id="copy" rows="4"></textarea>
+<section id="conflict" hidden><strong>Opening changed elsewhere</strong><p id="latest"></p>
+<p>Edit your draft above to combine the two versions, or keep your wording.</p>
+<button id="keep">Continue with my draft</button><button id="accept">Use saved text</button></section>
+<div id="review"></div><div class="bar"><button id="change">Simulate another edit</button><button id="commit">Save brief</button></div></dialog><script src="/app.js"></script></html>

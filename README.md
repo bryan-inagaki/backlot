@@ -25,7 +25,7 @@ Open this folder in Codex. Try these prompts with the [project skill](.agents/sk
 - `$backlot Resume the night race. Which shots still need references?`
 - `$backlot Compare the selected cut with the latest experiments.`
 
-Each project lives in `projects/<id>/project.json`. Keep that folder and your source media backed up. The app references files in place. Moving them breaks links. Projects are ignored by Git. Use only trusted manifests. Save browser edits before making external changes and refresh afterward.
+Each project lives in `projects/<id>/project.json`. Keep that folder and your source media backed up. The app references files in place. Moving them breaks links. Projects are ignored by Git. Use only trusted manifests. Studio follows saved project revisions automatically while open, including during playback and drafting. New takes are marked until previewed. Drafts stay on their original targets. If another save intervenes, compare the latest saved values and explicitly continue before saving separately. If updates become unavailable, local review and drafting remain available while project writes pause until a valid read succeeds. After an uncertain save, use the explicit reload guidance and verify the result before trying again.
 
 ## Attach existing files
 
