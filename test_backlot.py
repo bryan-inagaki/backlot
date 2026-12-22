@@ -1574,6 +1574,16 @@ vm.runInContext("patchChildren = (parent,next) => { parent.innerHTML = next.html
     check(mode==="Take" && tid==="z","removed choice did not open on a take");
     await click({a:"Storyboard"}); await click({a:"collapse"}); await click({a:"jump1"});
     check(mode==="Storyboard" && html().includes("Pick a take to decide") && html().includes(">Missing<"),"saved reference preference did not win");
+
+    // The open shot follows its tile's dropdown, keeping a take already being previewed.
+    const pickSource = value => document.onchange({target:{value,dataset:{sourceIndex:"1"}}});
+    check(tid===undefined,"a take was already previewed");
+    pickSource("Take");
+    check(mode==="Take" && tid==="z" && sourcePreferences.get("02")==="Take" && html().includes('aria-label="Decision on z"'),"Film pick dropdown did not open a take");
+    await view("x"); pickSource("Storyboard");
+    check(mode==="Storyboard","open shot did not follow the dropdown to the board");
+    pickSource("Take");
+    check(mode==="Take" && tid==="x","dropdown replaced the take being previewed");
     await click({a:"jump2"});
     check(html().includes("Invalid choice") && !html().includes('data-a="use"') && !html().includes("verdict-choices"),"invalid choice lost its warning");
 
