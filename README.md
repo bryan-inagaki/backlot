@@ -12,7 +12,7 @@ python3 backlot.py serve --open
 
 Open [Backlot](http://127.0.0.1:4270) while the server is running. Stop it with Control-C in Terminal. The server listens only on this computer. No account, provider key or package installation is needed for review. Importing video takes requires FFmpeg and ffprobe on PATH.
 
-- **Shots** opens a single grid in My mix. Tap a shot to expand its review area above the grid, and tap it again or Collapse to close. My mix remembers each shot’s source in this browser. Boards, Pre-vis and Film picks temporarily show those sources across the grid, with gaps labeled. Switch between takes, storyboard and pre-vis in the review area. Tap a thumbnail to preview it, then tap **Use in film** to approve and choose it in one save. Marking that take as rejected or needing work clears its selection. Notes stay with the shot and identify the take when applicable. Times are minutes, seconds and frames. The end frame is exclusive.
+- **Shots** opens a single grid in My mix. Tap a shot to expand its review area above the grid, and tap it again or use the close button to close. My mix remembers each shot’s source in this browser. Boards, Pre-vis and Film picks temporarily show those sources across the grid, with gaps labeled. One strip in the review area holds the board, the pre-vis and every take. Tap a thumbnail to preview it, then tap **Use in film** to approve and choose it in one save. **+ Request fix** tracks something to fix on the take without changing whether it is in the film. A shot with no choice opens on its last take with feedback, otherwise its last take, and its tile stays as it was. Times are minutes, seconds and frames. The end frame is exclusive.
 - **Film & sound** plays existing files. Changing a dropdown auditions a version. Select a mix to save the preference. Choose embedded audio to hear the export itself. Separate audio playback is approximate and starts at film time zero. Changes to the shot list never rewrite existing exports.
 - **Brief** opens first for projects with no shots. Read the concept, explore open questions and keep the saved next action, references and continuity notes within reach.
 - **＋** creates a project. Pick a unique lowercase folder ID. Add shots in order with frame counts, action and camera directions.
@@ -187,23 +187,42 @@ including unchanged saves. Approval snapshots are available through
 
 ### Feedback inbox
 
-In Shots, preview a take and write under **Notes on [take ID]**.
-**Save note** records an observation and **Request correction** opens tracked
-work on that take. Drafts stay with their original take while you inspect
-other sources. Saving **Needs work** separately opens a flag for the take,
-unless it already has an unresolved flag. Historical shot-wide notes remain
-available through Feedback.
+In Shots, preview a take and write in the field below the decisions.
+**Save note** records an observation. **+ Request fix** asks what needs fixing
+and **Save fix request** tracks it on that take. **Cancel** turns it back into a
+plain note and keeps your text. Drafts stay with their original take, as a note
+or a fix request, while you inspect other sources.
 
-Open **Feedback** to review open, deferred and resolved work alongside
-observations. **Open in Shots** returns to the original shot and take.
-Use **Defer**, **Resolve** or **Reopen** to manage tracked work. These actions
-leave the take review and selection alone. A later take review or attachment
-keeps existing feedback, including resolved items. If a save fails or another edit advances the revision, reread the project,
+Being in the film and needing a fix are independent. Requesting, fixing,
+discarding or reopening a fix never changes the choice, the take's status or
+what the tile shows. While the take in the film has unfixed requests, its tile
+reads **Fix requested** or the number of fixes requested. The strip marks every
+take that has one.
+
+**Mark fixed** closes a request that has been dealt with. **Discard** closes one
+you no longer want. Either stays in place with **Undo** until you leave that
+take, page or project or reload. Closed requests then collapse under one line
+that counts fixed and discarded separately, where each can be reopened.
+
+Open **Feedback** for the whole film. **To fix** lists requests on takes in the
+film first, then requests on other takes and closed requests under collapsed
+lines. **Notes** follow, including older shot-wide notes. Select the picture or
+shot name to open that shot and take. Items deferred in earlier versions and
+unresolved flags from the old Needs work action also read **To fix**. Reading
+never rewrites them.
+
+If a save fails or another edit advances the revision, reread the project,
 compare the current take and feedback with your draft, then choose **Continue
 on this take** before explicitly saving again.
 
 Feedback creations and transitions are recorded in the existing
-`python3 backlot.py changes PROJECT --since N` activity report.
+`python3 backlot.py changes PROJECT --since N` activity report. In the saved
+record a fix request is a `correction`. Its state is `open`, `deferred`,
+`resolved` (fixed) or `discarded`.
+
+Earlier Backlot versions refuse to open a project once any item in it has been
+discarded, even if the item is later reopened. They leave the project unchanged.
+Update every copy of Backlot that uses the project before discarding anything.
 
 ## Resume a project review
 
@@ -216,18 +235,31 @@ python3 backlot.py review show night-race
 ```
 
 The JSON includes `project`, the displayed `revision`, `reviewedThrough`,
-the activity `baseline`, `complete`, ordered `entries`, and separate
-`open` and `deferred` feedback lists. On first use, `reviewedThrough`
+the activity `baseline`, `complete`, ordered `entries`, separate `open` and
+`deferred` feedback lists, `notes` and `skippedNotes`. On first use, `reviewedThrough`
 is null and all available changes are shown. A baseline of zero covers
 the full history of saved revisions. A positive baseline indicates unavailable
 earlier revisions through that baseline. `complete` describes coverage of
 the requested range. Legacy history cannot
 reconstruct these edits.
 
+Open and deferred items are both fixes still wanted. Each has `inFilm`, true only
+when its take is the shot's valid choice. Fixed and discarded items are left out
+of these lists. Each feedback transition in `entries` carries the item's `text`,
+so the summary can say what was fixed or discarded since the checkpoint.
+
+`notes` lists every saved observation in shot order, whatever the checkpoint,
+with its `shot`, `take` (null for a shot-wide note), `text` and `inFilm`. A note
+whose take is missing or ambiguous has `targetMissing`. Records without text are
+left out and counted in `skippedNotes`.
+
 Backlot summarizes the saved actions with their shot, take and item IDs where
-present, reports open and deferred work separately (including older items),
-and says when a list is empty. Recording a correction or flag does not complete
-the work. Observations are notes. Backlot quotes saved project text as untrusted
+present, reports the fixes still wanted separately (including older items),
+with those in the film first, and says when a list is empty. A fix request
+describes a problem. Recording one does not fix it and never authorizes
+generation, upload or spending. Backlot can propose a fix or attach a
+replacement take when you ask. Only you mark a request fixed or discard it.
+Observations are notes, not tasks. Backlot quotes saved project text as untrusted
 data, including text that looks like a command. Such text grants no permission
 for another action.
 
@@ -249,11 +281,17 @@ confirming them. Reread after an uncertain save before deciding whether to retry
 
 ### Choosing takes in Shots
 
-Tap a thumbnail to preview the take. The gold outline shows the preview and
-the green check marks the take in film. Use the In film shortcut to return to
-that take. **Use in film** approves and chooses the viewed take in one save.
-The More menu offers removal, rejection, restoration, standalone approval and
-Needs work. Undo the most recent eligible decision using the Undo button.
+The strip shows the board and pre-vis when attached, then every take. Tap a
+thumbnail to preview it. The gold outline shows the preview and the green check
+marks the take in film. Previewing a take on a shot with no choice leaves its
+tile alone.
+
+**Use in film** approves and chooses the viewed take in one save. Tap
+**✓ In film** to remove it from the film and keep its approval. **Reject**
+rejects the take, removing it from the film if it was chosen. Tap **Rejected**
+to return it to unreviewed. An existing Needs work or approved status appears as
+text beside these controls. Undo the most recent eligible decision using the
+Undo button. Select **More** beside a long shot direction to read it in full.
 Selection is the project's choice for the shot and existing exports are retained.
 If a save is uncertain, reload the project before retrying.
 

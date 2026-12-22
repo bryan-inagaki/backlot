@@ -99,7 +99,15 @@ def expect_revision(p, value):
 
 
 FEEDBACK_FIELDS = ("id", "kind", "text", "shot", "take", "createdRevision", "state")
-FEEDBACK_STATES = ("open", "deferred", "resolved")
+FEEDBACK_STATES = ("open", "deferred", "resolved", "discarded")
+UNRESOLVED = ("open", "deferred")
+# Each action maps the states it accepts to the state it leaves behind.
+FEEDBACK_ACTIONS = {
+    "defer": (("open",), "deferred"),
+    "resolve": (UNRESOLVED, "resolved"),
+    "discard": (UNRESOLVED, "discarded"),
+    "reopen": (("deferred", "resolved", "discarded"), "open"),
+}
 FLAG_TEXT = "Needs work"
 
 
@@ -128,7 +136,7 @@ def feedback_record(p):
         s = target(p["shots"], item["shot"])
         target(s["takes"], item["take"])
         ids.add(item["id"])
-        if item["kind"] == "flag" and item["state"] != "resolved":
+        if item["kind"] == "flag" and item["state"] in UNRESOLVED:
             pair = (item["shot"], item["take"])
             require(pair not in flags, error)
             flags.add(pair)
@@ -144,7 +152,7 @@ def new_feedback(p, kind, text, shot, take):
 
 
 def unresolved_flag(p, shot, take):
-    return any(item["kind"] == "flag" and item["state"] != "resolved"
+    return any(item["kind"] == "flag" and item["state"] in UNRESOLVED
                and item["shot"] == shot and item["take"] == take
                for item in feedback_record(p))
 
@@ -210,9 +218,8 @@ def activity_record(p):
         if entry["op"] == "correction":
             require(entry.get("item") == expected, error)
         if entry["op"] == "feedbackTransition":
-            require((entry.get("previousState"), entry.get("state")) in
-                    (("open", "deferred"), ("open", "resolved"), ("deferred", "resolved"),
-                     ("deferred", "open"), ("resolved", "open")), error)
+            require(any(entry.get("previousState") in before and entry.get("state") == after
+                        for before, after in FEEDBACK_ACTIONS.values()), error)
         require(set(entry) == {"revision", "op", *schema}
                 and all(check(entry[key]) for key, check in schema.items()), error)
         if entry["op"] == "feedbackTransition":
@@ -271,6 +278,36 @@ def reviewed_through(p, activity):
     return n
 
 
+def film_choice(s):
+    """The shot's chosen take ID, or None when there is no valid choice."""
+    try:
+        return valid_choice(s)
+    except ValueError:
+        return None
+
+
+def review_notes(p):
+    """Every saved observation in shot order, and how many records had no text."""
+    notes, skipped = [], 0
+    ids = [s["id"] for s in p["shots"]]
+    for s in p["shots"]:
+        chosen = film_choice(s) if ids.count(s["id"]) == 1 else None
+        for n in s.get("notes", []):
+            if not (isinstance(n, dict) and isinstance(n.get("text"), str) and n["text"].strip()):
+                skipped += 1
+                continue
+            take = n.get("take")
+            if take is not None and not isinstance(take, str):
+                take = ""  # Same label as Studio. Opaque legacy values stay on disk.
+            note = dict(shot=s["id"], take=take, text=n["text"],
+                        inFilm=take is not None and take == chosen)
+            if ids.count(s["id"]) != 1 or (take is not None and (
+                    not take.strip() or sum(t["id"] == take for t in s["takes"]) != 1)):
+                note["targetMissing"] = True
+            notes.append(note)
+    return notes, skipped
+
+
 def review_snapshot(pid, p):
     error = "Invalid project record. Restore a valid project backup before continuing."
     require(isinstance(p, dict) and isinstance(p.get("title"), str)
@@ -296,13 +333,20 @@ def review_snapshot(pid, p):
     except (KeyError, TypeError, AttributeError):
         raise ValueError(error) from None
     cursor = through if through is not None else 0
-    outstanding = sorted(feedback_record(p), key=lambda item: item["createdRevision"])
+    items = sorted(feedback_record(p), key=lambda item: item["createdRevision"])
+    texts = {item["id"]: item["text"] for item in items}
+    chosen = {s["id"]: film_choice(s) for s in p["shots"]}
+    notes, skipped = review_notes(p)
     return dict(project=pid, revision=current_revision(p), reviewedThrough=through,
                 baseline=activity["baseline"], complete=cursor >= activity["baseline"],
-                entries=[entry for entry in activity["entries"] if entry["revision"] > cursor],
-                **{state: [{key: item[key] for key in FEEDBACK_FIELDS}
-                           for item in outstanding if item["state"] == state]
-                   for state in ("open", "deferred")})
+                entries=[dict(entry, text=texts.get(entry["item"]))
+                         if entry["op"] == "feedbackTransition" else entry
+                         for entry in activity["entries"] if entry["revision"] > cursor],
+                **{state: [dict({key: item[key] for key in FEEDBACK_FIELDS},
+                                inFilm=item["take"] == chosen[item["shot"]])
+                           for item in items if item["state"] == state]
+                   for state in UNRESOLVED},
+                notes=notes, skippedNotes=skipped)
 
 
 def confirm_review(pid, through):
@@ -581,12 +625,10 @@ def change(p, data):
         require(item is not None, "Unknown feedback item.")
         previous = item["state"]
         action = data["action"]
-        transitions = {"defer": ("open", "deferred"), "resolve": (("open", "deferred"), "resolved"),
-                       "reopen": (("deferred", "resolved"), "open")}
-        require(isinstance(action, str) and action in transitions, "Unknown feedback action.")
-        allowed, state = transitions[action]
-        require(previous in ((allowed,) if isinstance(allowed, str) else allowed), "Invalid feedback transition.")
-        if item["kind"] == "flag" and previous == "resolved" and state == "open":
+        require(isinstance(action, str) and action in FEEDBACK_ACTIONS, "Unknown feedback action.")
+        allowed, state = FEEDBACK_ACTIONS[action]
+        require(previous in allowed, "Invalid feedback transition.")
+        if item["kind"] == "flag" and previous not in UNRESOLVED and state == "open":
             require(not unresolved_flag(p, item["shot"], item["take"]), "An unresolved flag already exists.")
         item["state"] = state
         event.update(item=item["id"], shot=item["shot"], take=item["take"], previousState=previous, state=state)
