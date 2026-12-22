@@ -15,6 +15,8 @@ let p,
   expanded = false,
   preset = "Mix",
   sourcePreferences = new Map(),
+  mixVolume = 1,
+  mixContext,
   preferenceSessions = new Map(),
   preferenceStorageFailed = false,
   unavailableShot,
@@ -645,7 +647,8 @@ function render(inPlace = false) {
   }
   if (tab === 3) bindTileMedia();
   $("header button[data-a=new]").disabled = writesBlocked();
-  if (tab === 1 && !inPlace) sync();
+  if (tab !== 1) stopMix();
+  else if (!inPlace) sync();
 }
 function nodeKey(node) {
   if (node.nodeType !== 1) return "";
@@ -991,7 +994,7 @@ function screening() {
  <hr><b>SOUND</b>${
    (a.mixes.length || (outdatedMedia && mix))
      ? `<select id="mix" aria-label="Mix">${mix && !m ? '<option value="'+esc(mix)+'" selected disabled>Previous mix unavailable</option>' : ""}${options([{ id: "", label: f ? "Embedded film audio" : "Choose a mix" }, ...a.mixes], mix, (x) => x.id + " · " + x.label)}</select><p>${!mix ? (f ? "Using embedded audio" : "No mix selected") : !m ? "Previous mix unavailable" : mix === a.selectedMix ? "✓ Selected mix" : btn("mix", "Select mix", "gold")}</p>
- ${m || (outdatedMedia && mix) ? '<audio id="sound" src="' + esc(m?.path) + '" ' + (f ? "" : "controls") + "></audio>" : ""}${f && mix ? "<p>Play the film to hear this mix. The player stays muted while the separate soundtrack plays.</p>" : ""}`
+ ${m || (outdatedMedia && mix) ? '<audio id="sound" preload="' + (f ? "none" : "auto") + '" src="' + esc(m?.path) + '" ' + (f ? "" : "controls") + "></audio>" : ""}${f && mix ? `<label>Mix volume<input type="range" id="mix-volume" min="0" max="1" step="0.05" value="${mixVolume}"></label><p>Play the film to hear this mix. The player shows as muted because the picture's own sound is off. Use this slider for the mix.</p>` : ""}`
      : "<p>No mixes attached.</p>"
  }
  ${[...screeningStems].map(([identity,stem]) => {
@@ -1004,27 +1007,67 @@ function screening() {
       '</p><button data-a="refresh-stem" data-stem="'+key+'">'+(latest ? 'Load current stem' : 'Dismiss unavailable stem')+'</button>' : '') + '</div>';
   }).join("")}</aside></div>`;
 }
+// The mix is decoded up front and started once at the picture's position. Correcting two
+// media players against each other makes Safari cut or repeat the sound.
+let mixPlayer;
+function stopMix() {
+  mixPlayer?.stop();
+  mixPlayer = undefined;
+}
 function sync() {
+  stopMix();
   const v = $("video"),
     a = $("#sound");
-  if (!v || !a) return;
+  if (!v || !a || typeof AudioContext === "undefined") return;
   v.muted = true;
+  const context = mixContext ??= new AudioContext(), volume = context.createGain();
+  volume.connect(context.destination);
+  volume.gain.value = mixVolume;
+  // Safari allows sound only after a click. This runs in the click that opened the page or chose the mix.
+  context.resume();
+  let buffer, source, startedAt = 0, offset = 0, closed = false;
+  const position = () => offset + (context.currentTime - startedAt) * v.playbackRate;
+  const pause = () => {
+    if (!source) return;
+    source.stop();
+    source.disconnect();
+    source = undefined;
+  };
+  const start = () => {
+    if (closed || !buffer || v.paused || v.seeking || v.ended) return;
+    if (context.state !== "running") {
+      context.resume().then(() => { if (context.state === "running") start(); });
+      return;
+    }
+    // Safari can repeat "playing" without stopping. Leave sound that is already in place.
+    if (source && Math.abs(position() - v.currentTime) < 0.15) return;
+    pause();
+    if (v.currentTime >= buffer.duration) return;
+    source = context.createBufferSource();
+    source.buffer = buffer;
+    source.playbackRate.value = v.playbackRate;
+    source.connect(volume);
+    offset = v.currentTime;
+    startedAt = context.currentTime;
+    source.start(0,offset);
+  };
+  mixPlayer = {
+    volume,
+    position: () => source ? position() : null,
+    stop() { closed = true; pause(); volume.disconnect(); },
+  };
   v.onvolumechange = () => {
-    v.muted = true;
-    a.volume = v.volume;
+    if (!v.muted) v.muted = true;
   };
-  v.onpause = v.onwaiting = v.onseeking = () => a.pause();
-  v.onplaying = () => {
-    a.currentTime = v.currentTime;
-    a.playbackRate = v.playbackRate;
-    a.play().catch(() => notify("Check mix playback"));
-  };
-  v.onratechange = () => (a.playbackRate = v.playbackRate);
-  v.ontimeupdate = () => {
-    if (!a.paused && Math.abs(v.currentTime - a.currentTime) > 0.12)
-      a.currentTime = v.currentTime;
-  };
+  v.onpause = v.onwaiting = v.onseeking = v.onended = pause;
+  v.onplaying = v.onseeked = start;
+  v.onratechange = () => { pause(); start(); };
+  fetch(a.src).then(r => { if (!r.ok) throw Error("Mix unavailable"); return r.arrayBuffer(); })
+    .then(data => context.decodeAudioData(data))
+    .then(decoded => { buffer = decoded; start(); })
+    .catch(() => { if (!closed) notify("Could not load the mix"); });
 }
+document.addEventListener?.("click",() => { if (mixPlayer) mixContext.resume(); },true);
 const sections = {
   concept: ["Concept", { brief: "Concept" }],
   questions: ["Outstanding questions", { openQuestions: "Questions" }],
@@ -1696,6 +1739,11 @@ document.onsubmit = async (e) => {
   }
 };
 document.oninput = (e) => {
+  if (e.target.id === "mix-volume") {
+    mixVolume = Number(e.target.value);
+    if (mixPlayer) mixPlayer.volume.gain.value = mixVolume;
+    return;
+  }
   if (e.target.id === "feedback-text" && !saving) {
     const key = draftKey(current().id,tid);
     const kind = draftKind(), draft = activeDraft() || newDraft(current(),tid,e.target.value,kind);

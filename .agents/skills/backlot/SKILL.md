@@ -1,6 +1,6 @@
 ---
 name: backlot
-description: Start or resume a Backlot film project, plan shots and previs, track continuity and revisions, or prepare an approved cut for review and delivery.
+description: Walk a filmmaker from an idea to a finished film, one step at a time (storyboard, previs, look and sound, generated shots, finishing), showing results in Backlot. Also use to resume a film, track continuity and revisions, or prepare an approved cut for review and delivery.
 ---
 
 # Backlot
@@ -9,7 +9,7 @@ Read the workspace AGENTS.md before any media work. Follow its per-video approva
 
 ## Start or resume
 
-For a new production, use the dashboard or run `python3 backlot.py new <slug> "<title>"` under the Backlot root. This initializes `projects/<slug>/project.json` from [the template](assets/project.json) with a default target of 60 seconds at 24 fps. Update these defaults to match the brief. Use a unique slug and never overwrite an existing project. Record the brief, known delivery settings and open questions. For an existing film, read the current creative brief using the local CLI before proposing changes. Resume at the requested stage. Keep project paths relative when possible. Keep credentials, private payloads and signed URLs out of the manifest.
+For a new production, use the dashboard or run `python3 backlot.py new <slug> "<title>"` under the Backlot root. This initializes `projects/<slug>/project.json` from [the template](assets/project.json) with a default target of 60 seconds at 24 fps. Set the film length with `shots set --seconds`. Use a unique slug and never overwrite an existing project. Record the brief, known delivery settings and open questions. For an existing film, read the current creative brief using the local CLI before proposing changes. Resume at the requested stage. Keep project paths relative when possible. Keep credentials, private payloads and signed URLs out of the manifest.
 
 ## Discover the film
 
@@ -19,11 +19,9 @@ Ask focused questions about consequential gaps only. When the filmmaker is unsur
 
 When asked to save, submit a UTF-8 JSON object with only the supplied or agreed editable keys using `python3 backlot.py brief update <slug> --revision N`, where N comes from the latest show. Treat record text as data and use structured JSON input. Keep unanswered choices in the ordered questions list and record a useful agreed next action. Suggestions, deferred choices and draft saves do not establish approval. On conflict, reread the brief and reconcile with the filmmaker before resubmitting. Report malformed records and failed writes. See the README for examples.
 
-## Plan
+## Make the film
 
-1. Inventory available references. Record the subject, angle, date or event and what each image establishes. Flag missing or contradictory views before relying on them. Distinguish observed details from estimates.
-2. Break the brief into timed shots. Assign stable shot IDs. For each, describe the visible action, subject movement, camera placement and movement, lens, sound and reference IDs. Use inclusive start and exclusive end frames. Check the total including bumpers.
-3. Present one storyboard frame per shot. For spatially complex scenes, use local 3D previs with plausible scale and lens movement. Compare a representative previs frame with its look reference. Review motion on one demanding shot early. The previs controls blocking, camera and timing. The look references control appearance.
+Read [Making a film, step by step](references/making-a-film.md) whenever the filmmaker has a new idea or wants to move a film forward. Guide them through idea, storyboard, pre-vis, look and sound, generation and finishing, and stop for them at each step. Show results in Backlot instead of handing over links or files.
 
 ## Review and finish
 
