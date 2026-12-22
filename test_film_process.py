@@ -82,6 +82,32 @@ class ShotList(unittest.TestCase):
         self.assertTrue(b.load("test")["shots"][0]["storyboard"].endswith("b.jpg"))
         self.assertNotEqual(link("mix", "m", "m.wav", "--replace").returncode, 0)
 
+    def test_show_in_finder_opens_only_saved_films(self):
+        film = self.root / "final.mp4"
+        film.write_bytes(b"x")
+        p = b.load("test")
+        p["exports"] = [dict(id="final", path=str(film)), dict(id="gone", path=str(self.root / "no.mp4")),
+                        dict(id="notes", path=str(self.root / "test/project.json"))]
+        b.store("test", p)
+        before = b.load("test")
+        ok = subprocess.CompletedProcess([], 0)
+        with patch.object(b.sys, "platform", "darwin"), patch.object(b.subprocess, "run", return_value=ok) as run:
+            b.reveal("test", "final")
+            self.assertEqual(run.call_args.args[0], ["/usr/bin/open", "-R", str(film.resolve())])
+            for uid in ("gone", "notes", "../final", str(film), None):
+                with self.subTest(uid=uid), self.assertRaises(ValueError):
+                    b.reveal("test", uid)
+            self.assertEqual(run.call_count, 1)
+            run.return_value = subprocess.CompletedProcess([], 1)
+            with self.assertRaisesRegex(ValueError, "Finder did not open"):
+                b.reveal("test", "final")
+        self.assertEqual(b.load("test"), before)
+
+    def test_navigation_follows_the_work(self):
+        app = (ROOT / "web/app.js").read_text()
+        order = [app.index(x) for x in ('[2,"Brief"]', '[0,"Shots"]', '[1,"Film & sound"]', '[3,"Feedback"]')]
+        self.assertEqual(order, sorted(order))
+
 
 @unittest.skipUnless(shutil.which("node"), "Node is needed for fal.mjs")
 class Fal(unittest.TestCase):

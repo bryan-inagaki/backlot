@@ -579,8 +579,9 @@ function render(inPlace = false) {
   if (outdatedMedia) inPlace = true;
   keepClosedInPlace();
   if (tab === 1 && !inPlace) screeningStems = new Map(stemEntries(p.audio.stems));
-  const navigation = ["Shots", "Film & sound", "Brief", "Feedback"]
-    .map((x, i) => btn("tab" + i, x, i === tab ? "active" : ""))
+  // Shown in the order of the work. The numbers are the pages' fixed IDs.
+  const navigation = [[2,"Brief"], [0,"Shots"], [1,"Film & sound"], [3,"Feedback"]]
+    .map(([i, x]) => btn("tab" + i, x, i === tab ? "active" : ""))
     .join("");
   const total =
     p.shots.reduce((a, s) => a + s.frames, 0) +
@@ -1145,12 +1146,24 @@ function fitDirection() {
   const text = $("#shot-direction"), more = $('[data-a="direction"]');
   if (text && more) more.hidden = !directionOpen && !(text.scrollHeight > text.clientHeight + 1);
 }
+function videoFiles() {
+  if (!p.exports.length) return "";
+  // The chosen film first, then the newest.
+  const films = [...p.exports].reverse().sort((a,b) => (b.id === p.selectedExport) - (a.id === p.selectedExport));
+  return `<b>VIDEO FILES</b><ul class="video-files">${films.map(x => `<li><span>${esc(x.label)}${x.id === p.selectedExport ? '<small class="good">✓ Selected film</small>' : x.status === "rejected" ? "<small>Rejected</small>" : ""}</span>${x.path ? `<button type="button" class="link" data-a="reveal" data-film="${esc(x.id)}" aria-label="Show ${esc(x.label)} in Finder">Show in Finder</button>` : "<small>File missing</small>"}</li>`).join("")}</ul><hr>`;
+}
+async function revealFilm(id) {
+  try {
+    const r = await fetch("/reveal", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({project:pid, film:id})});
+    if (!r.ok) throw Error(r.status === 404 ? "Restart Backlot to use this link." : (await r.json()).error);
+  } catch (err) { notify(err.message); }
+}
 function screening() {
   const f = find(p.exports, film),
     a = p.audio;
   const m = find(a.mixes,mix);
   const latestStems = new Map(stemEntries(a.stems));
-  return `<div class="grid"><div><div class="viewer" id="film-viewer">${f ? video(f.path) : "No film attached"}</div><p>Existing exports stay unchanged when you edit the shot list or choose a mix.</p></div><aside><b>PICTURE</b>
+  return `<div class="grid"><div><div class="viewer" id="film-viewer">${f ? video(f.path) : "No film attached"}</div><p>Existing exports stay unchanged when you edit the shot list or choose a mix.</p></div><aside>${videoFiles()}<b>PICTURE</b>
  ${p.exports.length ? `<select id="film" aria-label="Film">${!f ? '<option value="" selected disabled>Previous film unavailable</option>' : ""}${options(p.exports, film, (x) => x.id + " · " + x.label)}</select><p>${!f ? "Choose a film to inspect" : f.status === "rejected" ? "Rejected experiment · preview only" : p.selectedExport === film ? "✓ Selected film" : btn("export", "Select film")}</p>` : ""}
  <hr><b>SOUND</b>${
    (a.mixes.length || (outdatedMedia && mix))
@@ -1639,6 +1652,7 @@ document.onclick = async (e) => {
   if (a === "reload") return load(pid || $("#projects").value);
   if (loading) return;
   if (a === "play-cut") return openCut();
+  if (a === "reveal") return revealFilm(e.target.closest("[data-a]").dataset.film);
   if (a === "cancel") return discardEditor();
   if (a === "refresh-stem") {
     const control = e.target.closest("[data-a]");

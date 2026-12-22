@@ -781,3 +781,8 @@ dialog.cut { width:min(1180px,96vw); max-width:none; padding:14px; }
 .cut-title { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font:600 14px system-ui; letter-spacing:0; }
 .cut-time { font-variant-numeric:tabular-nums; color:var(--soft); }
 .cut-bar select { width:auto; margin:0; max-width:240px; }
+.video-files { list-style:none; margin:10px 0 0; padding:0; }
+.video-files li { display:flex; align-items:center; gap:12px; padding:6px 0; }
+.video-files li > span { flex:1; min-width:0; }
+.video-files small { display:block; }
+.video-files .link { flex:none; background:none; border:0; padding:6px 0; color:#b5d6ff; text-decoration:underline; text-underline-offset:3px; }

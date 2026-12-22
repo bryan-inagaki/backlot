@@ -1069,6 +1069,21 @@ def check(pid, p):
     return issues
 
 
+def reveal(pid, uid):
+    """Show one of the project's saved films in Finder. Never takes a path from the browser."""
+    film = pick(load(pid)["exports"], uid)
+    path = (folder(pid) / film["path"]).resolve()
+    require(path.suffix.lower() in (".mp4", ".mov", ".webm") and path.is_file(),
+            "This video file is missing. It may have been moved or deleted.")
+    require(sys.platform == "darwin", "Opening the folder works on a Mac only.")
+    try:
+        done = subprocess.run(["/usr/bin/open", "-R", str(path)], capture_output=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        done = None
+    require(done is not None and done.returncode == 0,
+            "Finder did not open. Close Backlot, then start it by double-clicking Backlot.command.")
+
+
 def public(pid, p):
     files = {}
 
@@ -1210,6 +1225,10 @@ class Handler(BaseHTTPRequestHandler):
             require(0 < n <= LIMIT, "Request exceeds 65,536 bytes or is empty. Shorten or split the edit.")
             data = json.loads(self.rfile.read(n), object_pairs_hook=unique_keys)
             pid = slug(data["project"])
+            if path == "/reveal":
+                require(set(data) == {"project", "film"}, "Invalid request.")
+                reveal(pid, data["film"])
+                return self.reply({"opened": True})
             if path == "/create":
                 require(not {"briefReview", "reviewWarning", "submission", "approvals", "status", "reviewedThrough"} & data.keys(),
                         "Review metadata is protected.")
