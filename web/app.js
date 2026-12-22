@@ -36,9 +36,19 @@ let p,
   reviewReloadRequired = false,
   updateBlocked = false, updateEpoch = 0, updatePending = false, updateTimer,
   updateFailures = 0, newTakes = new Set(), outdatedMedia = false, briefForm,
-  composing = false, pressedRevision;
+  composing = false, pressedRevision, screeningStems = new Map();
 const writesBlocked = () => reviewReloadRequired || updateBlocked;
 const takeKey = (shot,take) => JSON.stringify([shot,take]);
+function stemEntries(records) {
+  const occurrences = new Map();
+  return records.map(stem => {
+    if (stem.id != null) return [JSON.stringify(["id",stem.id]),stem];
+    const base = JSON.stringify(["legacy",stem.label,stem.path]);
+    const occurrence = occurrences.get(base) || 0;
+    occurrences.set(base,occurrence+1);
+    return [JSON.stringify([base,occurrence]),stem];
+  });
+}
 const newMarker = (shot,take) => newTakes.has(takeKey(shot,take)) ? '<span class="new-badge">New</span>' : "";
 function stopUpdates() { updateEpoch++; clearTimeout(updateTimer); }
 function scheduleUpdate(delay = 2000) {
@@ -112,9 +122,16 @@ function validateUpdateMedia(snapshot) {
     /^[a-f0-9]{64}$/.test(value.split("/").at(-1)) &&
     value.split("/").length === 4);
   const string = value => typeof value === "string";
-  const clips = records => records.every(x => string(x.label) && media(x.path));
-  if (!clips(snapshot.references) || !clips(snapshot.exports) ||
-      !clips(snapshot.audio.mixes) || !clips(snapshot.audio.stems) ||
+  const clips = (records, optionalId = false) => records.every(x =>
+    string(x.label) && media(x.path) && ((optionalId && x.id == null) || (string(x.id) && x.id.trim()))) &&
+    new Set(records.filter(x => x.id != null).map(x => x.id)).size === records.filter(x => x.id != null).length;
+  const selection = (records,id) => id == null || (string(id) && records.some(item => item.id === id));
+  if (!clips(snapshot.references,true) || !clips(snapshot.exports) ||
+      !clips(snapshot.audio.mixes) || !clips(snapshot.audio.stems,true) ||
+      !selection(snapshot.exports,snapshot.selectedExport) ||
+      !selection(snapshot.audio.mixes,snapshot.audio.selectedMix) ||
+      !snapshot.exports.every(x => ["approved","unreviewed","rejected","changes"].includes(x.status) &&
+        selection(snapshot.audio.mixes,x.mix)) ||
       !snapshot.shots.every(shot => string(shot.title) && string(shot.direction) &&
         Number.isInteger(shot.frames) && shot.frames > 0 &&
         media(shot.storyboard) && media(shot.previs) &&
@@ -154,6 +171,11 @@ function applyUpdate(snapshot) {
   const nextSource = mode === "Take" ? find(current()?.takes || [],tid)?.path :
     mode === "Previs" ? current()?.previs : current()?.storyboard;
   if (expanded && oldSource && oldSource !== nextSource) outdatedMedia = true;
+  if (tab === 1) {
+    for (const [key,stem] of [...stemEntries(before.audio.stems),...stemEntries(snapshot.audio.stems)]) {
+      if (!screeningStems.has(key)) screeningStems.set(key,stem);
+    }
+  }
   if (tab === 1 && (find(before.exports,film)?.path !== find(p.exports,film)?.path ||
       find(before.audio.mixes,mix)?.path !== find(p.audio.mixes,mix)?.path)) outdatedMedia = true;
   questionIndex = Math.max(0,availableQuestions().indexOf(question));
@@ -431,6 +453,10 @@ async function load(id) {
     if (next) {
       if (next === pid && p) {
         if (project.revision < p.revision) throw Error("Project revision regressed");
+        if (updateBlocked) {
+          validateProject(project,next);
+          validateUpdateMedia(project);
+        }
         outdatedMedia = false;
         installProject(project);
         updateBlocked = false;
@@ -544,6 +570,7 @@ function jump(n, toggle = false) {
 }
 function render(inPlace = false) {
   if (outdatedMedia) inPlace = true;
+  if (tab === 1 && !inPlace) screeningStems = new Map(stemEntries(p.audio.stems));
   const navigation = ["Shots", "Film & sound", "Brief", "Feedback"]
     .map((x, i) => btn("tab" + i, x, i === tab ? "active" : ""))
     .join("");
@@ -716,14 +743,14 @@ function shots() {
     <div class="card-label">${esc(identityLabel(x.id))}${selected === x ? '<span class="film-badge">✓ In film</span>' : ""}</div></button>`).join("");
   return wrap(`<div class="shot-desk"><div class="viewer" id="shot-video">${display}</div>
     <article class="shot-detail">
-    <div class="row spread shot-heading"><h2><small>${esc(identityLabel(s.id))}</small> ${esc(s.title)}</h2><div class="row source-switch">${[["Storyboard","Storyboard",s.storyboard],["Previs","Pre-vis",s.previs],["Take","Takes",s.takes.length]].map(([id,label,exists]) => `<button data-a="${id}" aria-pressed="${mode===id}">${label}${exists ? "" : " · missing"}</button>`).join("")}</div><div class="row shot-nav">
+    <div class="row spread shot-heading"><h2><small>${esc(identityLabel(s.id))}</small> ${esc(s.title)}</h2><div class="row source-switch">${[["Storyboard","Storyboard",s.storyboard],["Previs","Pre-vis",s.previs],["Take","Takes",s.takes.length]].map(([id,label,exists]) => `<button data-a="${id}" aria-pressed="${mode===id}">${label}${id === "Take" && s.takes.length === 1 && mode !== "Take" ? newMarker(s.id,s.takes[0].id) : ""}${exists ? "" : " · missing"}</button>`).join("")}</div><div class="row shot-nav">
     ${btn("collapse","Collapse")}<button data-a="prev" aria-label="Previous shot" ${index === 0 ? "disabled" : ""}>‹</button><button data-a="next" aria-label="Next shot" ${index === p.shots.length-1 ? "disabled" : ""}>›</button></div></div>
 
     <div class="review-controls">
-    ${mode === "Take" && !t && s.takes.length ? btn("inspect-takes","Inspect takes") : ""}
+    ${mode === "Take" && !t && s.takes.length ? btn("inspect-takes","Inspect takes" + (s.takes.length === 1 ? newMarker(s.id,s.takes[0].id) : "")) : ""}
     ${invalid ? '<p role="alert">'+filmIdentity(s)+'</p>' : ""}
     ${s.takes.some(x => !validTake(s,x.id)) ? '<p role="alert">Some take IDs are missing or ambiguous.</p>' : ""}
-    <div class="row take-now">${mode === "Take" && t ? `<strong>${esc(identityLabel(t.id))}</strong><span class="${active ? "film-badge" : "preview-badge"}">${active?"✓ In film":"Preview"}</span>
+    <div class="row take-now">${mode === "Take" && t ? `<strong>${esc(identityLabel(t.id))}${newMarker(s.id,t.id)}</strong><span class="${active ? "film-badge" : "preview-badge"}">${active?"✓ In film":"Preview"}</span>
     <small>${t.status === "changes" ? "Needs work" : esc(t.status)} · ${+Number(t.seconds).toFixed(2)}s ${Math.round(t.seconds*p.delivery.fps)!==s.frames?"· Timing differs":""}</small>` : mode === "Take" && (tid != null || s.takes.length) ? `<strong>${esc(identityLabel(tid))}</strong><span class="preview-badge">Context unavailable</span>` : ""}
     <div class="row decision-actions">${canDecide && !active ? '<button data-a="use" class="gold" data-media-required disabled>'+ (t.status==="rejected"?"Restore & use in film":"Use in film")+'</button>' : ""}
     ${canDecide ? btn("more","More") : ""}</div></div>${more}
@@ -842,6 +869,7 @@ function screening() {
     a = p.audio;
   if (!f && !mix && !outdatedMedia) mix = a.mixes[0]?.id;
   const m = find(a.mixes,mix);
+  const latestStems = new Map(stemEntries(a.stems));
   return `<div class="grid"><div><div class="viewer" id="film-viewer">${f ? video(f.path) : "No film attached"}</div><p>Existing exports stay unchanged when you edit the shot list or choose a mix.</p></div><aside><b>PICTURE</b>
  ${p.exports.length ? `<select id="film" aria-label="Film">${!f ? '<option value="" selected disabled>Previous film unavailable</option>' : ""}${options(p.exports, film, (x) => x.id + " · " + x.label)}</select><p>${!f ? "Choose a film to inspect" : f.status === "rejected" ? "Rejected experiment · preview only" : p.selectedExport === film ? "✓ Selected film" : btn("export", "Select film")}</p>` : ""}
  <hr><b>SOUND</b>${
@@ -850,7 +878,15 @@ function screening() {
  ${m || (outdatedMedia && mix) ? '<audio id="sound" src="' + esc(m?.path) + '" ' + (f ? "" : "controls") + "></audio>" : ""}${f && mix ? "<p>Play the film to hear this mix. The player stays muted while the separate soundtrack plays.</p>" : ""}`
      : "<p>No mixes attached.</p>"
  }
- ${a.stems.map((x) => '<div data-stable="' + esc(JSON.stringify(["stem",x.id])) + '"><p>' + esc(x.label) + '</p><audio controls preload="none" src="' + esc(x.path) + '"></audio></div>').join("")}</aside></div>`;
+ ${[...screeningStems].map(([identity,stem]) => {
+    const latest = latestStems.get(identity);
+    const stale = latest?.path !== stem.path || !latest;
+    const key = esc(identity);
+    return '<div class="stem-player" data-stem="'+key+'" data-stable="' + esc(JSON.stringify(["stem",identity])) +
+      '"><p>' + esc(latest?.label ?? stem.label) + '</p><audio controls preload="none" src="' + esc(stem.path) +
+      '"></audio>' + (stale ? '<p role="status">Previous stem playback '+(latest ? 'outdated' : 'unavailable')+
+      '</p><button data-a="refresh-stem" data-stem="'+key+'">'+(latest ? 'Load current stem' : 'Dismiss unavailable stem')+'</button>' : '') + '</div>';
+  }).join("")}</aside></div>`;
 }
 function sync() {
   const v = $("video"),
@@ -951,7 +987,7 @@ function approvalHistory() {
   const approvals = p.briefReview.approvals;
   if (!approvals.length) return "";
   return '<details class="approval-history"><summary>Approval history · ' + approvals.length + '</summary>' +
-    [...approvals].reverse().map(a => '<details><summary>Approval ' + a.number +
+    [...approvals].reverse().map(a => '<details data-stable="approval-' + a.number + '"><summary>Approval ' + a.number +
       (a === approvals.at(-1) ? ' · Latest' : '') + ' · Revision ' + a.revision +
       '</summary>' + copyText(a.creative, p) + '</details>').join("") + '</details>';
 }
@@ -1284,12 +1320,23 @@ document.onclick = async (e) => {
   if (a === "reload") return load(pid || $("#projects").value);
   if (loading) return;
   if (a === "cancel") return discardEditor();
+  if (a === "refresh-stem") {
+    const control = e.target.closest("[data-a]");
+    const id = control.dataset.stem;
+    const latest = new Map(stemEntries(p.audio.stems)).get(id);
+    const player = control.closest(".stem-player")?.querySelector("audio");
+    if (player) { player.pause(); player.remove(); }
+    if (latest) screeningStems.set(id,latest);
+    else screeningStems.delete(id);
+    render(true);
+    return;
+  }
   if (a === "discard-orphan") {
     if (confirm("Discard this draft?")) { drafts.delete(e.target.closest("[data-a]").dataset.key); render(); }
     return;
   }
   if (a === "discard-draft") {
-    if (confirm("Discard this draft?")) { drafts.delete(draftKey(current().id,tid)); render(); }
+    if (confirm("Discard this draft?")) { drafts.delete(draftKey(current().id,tid)); const text = $("#feedback-text"); if (text) text.value = ""; render(); }
     return;
   }
   if (a === "continue-draft") {

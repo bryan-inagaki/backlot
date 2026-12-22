@@ -96,7 +96,8 @@ const document = {
   querySelectorAll(){return [];}
 };
 const ctx = vm.createContext({document,window:{},snapshot,AbortController,
-  fetch: async () => ({ok:true,json:async () => {
+  fetch: async url => ({ok:true,json:async () => {
+    if (url === "/projects") return [{id:"test",title:"Test"}];
     if (answer === "hold") return new Promise(resolve => {finish=resolve;});
     if (answer === "offline") throw Error("offline");
     return answer;
@@ -104,7 +105,7 @@ const ctx = vm.createContext({document,window:{},snapshot,AbortController,
   answerWith: value => {answer=value;}, finishRead: async value => {
     await new Promise(resolve=>setImmediate(resolve)); finish(value);
   },
-  setTimeout(){},clearTimeout(){},structuredClone});
+  setTimeout(){},clearTimeout(){},structuredClone,confirm:()=>true});
 const source = fs.readFileSync(process.argv[1],"utf8");
 vm.runInContext(source,ctx);
 (async () => {
@@ -132,6 +133,20 @@ vm.runInContext(source,ctx);
       answerWith({...trusted,revision:trusted.revision+1,shots:[{frames:1,takes:[],notes:[]}]});
       await checkUpdates();
       if(!updateBlocked || p!==trusted) throw Error("invalid snapshot accepted");
+      const invalidMedia={...trusted,revision:trusted.revision+1,
+        exports:[{id:{forged:true},label:"Bad",status:"approved",path:null}]};
+      answerWith(invalidMedia);
+      await checkUpdates();
+      if(!updateBlocked || p!==trusted) throw Error("invalid media identity accepted");
+      answerWith({...trusted,revision:trusted.revision+1,selectedExport:"missing"});
+      await checkUpdates();
+      if(!updateBlocked || p!==trusted) throw Error("invalid saved selection accepted");
+      const invalidUrl={...trusted,revision:trusted.revision+1,
+        references:[{label:"Bad",path:"https://example.invalid/clip.jpg"}]};
+      answerWith(invalidUrl);
+      await checkUpdates();
+      await load("test");
+      if(!updateBlocked || p!==trusted) throw Error("explicit reload bypassed background media validation");
       answerWith(trusted);
       await checkUpdates();
       if(updateBlocked || p!==trusted) throw Error("valid equal revision failed recovery");
@@ -150,6 +165,40 @@ vm.runInContext(source,ctx);
       await checkUpdates();
       if(updateBlocked || !reviewReloadRequired || p.revision!==trusted.revision+4)
         throw Error("automatic recovery cleared explicit save lock");
+      reviewReloadRequired=false;
+      tab=1;
+      const path1="/media/test/"+"a".repeat(64),path2="/media/test/"+"b".repeat(64);
+      const stems=[{id:"changed",label:"Music",path:path1},{label:"Legacy stem",path:path1}];
+      p={...p,audio:{...p.audio,stems}};
+      screeningStems=new Map(stemEntries(stems));
+      answerWith({...p,revision:p.revision+1,audio:{...p.audio,stems:[{id:"changed",label:"Music",path:path2}]}});
+      await checkUpdates();
+      const screen=screening();
+      if(updateBlocked || !screen.includes("Previous stem playback outdated") ||
+         !screen.includes("Previous stem playback unavailable") || !screen.includes(path1) ||
+         !screen.includes("Legacy stem")) throw Error("stem updates did not preserve and identify older playback");
+      const creative=creativeContent(p);
+      p={...p,briefReview:{...p.briefReview,approvals:[{number:1,revision:1,creative},{number:2,revision:2,creative}]}};
+      const history=approvalHistory();
+      if(!history.includes('data-stable="approval-1"') || !history.includes('data-stable="approval-2"') ||
+         history.indexOf('approval-2')>history.indexOf('approval-1'))
+        throw Error("approval history lost stable identity for newly prepended approvals");
+      p={...p,briefReview:{...p.briefReview,approvals:[]}};
+      tab=0; expanded=true; index=0; tid=undefined; mode="Take";
+      const empty={id:"s",title:"Shot",direction:"",frames:24,takes:[],selected:null,notes:[]};
+      p={...p,shots:[empty]};
+      answerWith({...p,revision:p.revision+1,shots:[{...empty,takes:[{id:"first",seconds:1,status:"unreviewed",path:path1}]}]});
+      await checkUpdates();
+      const shotMarkup=shots();
+      if(updateBlocked || !shotMarkup.includes('data-a="inspect-takes"') ||
+         !shotMarkup.includes("Inspect takes<span") || shotMarkup.includes('id="takes"'))
+        throw Error("first arrival did not expose an individual New marker without a strip");
+      tid="first"; outdatedMedia=true;
+      drafts.set(draftKey("s","first"),newDraft(current(),"first","discard me"));
+      $("#feedback-text").value="discard me";
+      await document.onclick({target:{closest:()=>({dataset:{a:"discard-draft"}})}});
+      if(activeDraft() || $("#feedback-text").value) throw Error("discard retained outdated draft text");
+
     })()
   `,ctx);
 })().catch(err=>{console.error(err);process.exitCode=1;});
