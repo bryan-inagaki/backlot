@@ -210,8 +210,8 @@ vm.runInContext(source,ctx);
       await checkUpdates();
       const shotMarkup=shots();
       if(updateBlocked || !shotMarkup.includes('data-a="inspect-takes"') ||
-         !shotMarkup.includes("Inspect takes<span") || shotMarkup.includes('id="takes"'))
-        throw Error("first arrival did not expose an individual New marker without a strip");
+         !shotMarkup.split('id="takes"')[1]?.includes('<span class="new-badge">New</span>'))
+        throw Error("first arrival did not appear in the strip with a New marker");
       tid="first"; outdatedMedia=true;
       drafts.set(draftKey("s","first"),newDraft(current(),"first","discard me"));
       $("#feedback-text").value="discard me";
@@ -692,7 +692,7 @@ const context = vm.createContext({document, window:{}, project, AbortController,
     else if (data.op === "correction") project.feedback.push({id:revision,createdRevision:revision,
       kind:"correction",text:data.note,shot:data.shot,take:data.id,state:"open"});
     else if (data.op === "feedbackTransition") {
-      project.feedback.find(x => x.id === data.item).state = {defer:"deferred",resolve:"resolved"}[data.action];
+      project.feedback.find(x => x.id === data.item).state = {discard:"discarded",resolve:"resolved",reopen:"open"}[data.action];
     } else if (data.op === "use") {
       const t = shot.takes.find(t => t.id === data.id);
       t.status = "approved";
@@ -796,25 +796,24 @@ vm.runInContext("patchChildren = (parent, replacement) => { parent.html = replac
       await load("test");
       await click({a:"tab3"});
       const html = $("main").innerHTML;
-      if (!html.includes("Correction") || !html.includes("Flag") ||
-          !html.includes("Context unavailable") || !html.includes("&lt;literal&gt;"))
+      if (!html.includes("To fix") || !html.includes("Marked needs work, no details") ||
+          !html.includes("missing · Unavailable") || !html.includes("&lt;literal&gt;") || html.includes("<literal>") ||
+          html.includes("Defer"))
         throw Error("Missing feedback groups or unsafe observation");
       await click({a:"feedback-context",shot:JSON.stringify("09"),take:JSON.stringify("b")});
       if (tab !== 0 || current().id !== "09" || tid !== "b") throw Error("Wrong context");
       const controls = $("main").innerHTML;
-      if (!controls.includes("Notes on b") || !controls.includes("Use in film") ||
-          !controls.includes("In film · a") || !controls.includes("Request correction") ||
-          !controls.includes("shot-grid") || controls.includes("Add feedback")) throw Error("Missing inline review controls");
-      await click({a:"more"});
+      if (!controls.includes("Note on b") || !controls.includes("Use in film") ||
+          !controls.includes('<span>a</span><span class="film-badge" role="img" aria-label="In film"') ||
+          !controls.includes("+ Request fix") || !controls.includes("shot-grid") ||
+          controls.includes('data-a="more"') || controls.includes('data-a="changes"') ||
+          controls.includes('data-a="approved"')) throw Error("Missing inline review controls");
       const openedPlayer=currentPlayer();
       for (const element of ["textarea","video","select"]) {
         let prevented=false;
         document.onkeydown({key:"Escape",target:{closest:q=>q.includes(element)?{}:null},preventDefault(){prevented=true;}});
-        if (prevented || !moreOpen || currentPlayer()!==openedPlayer) throw Error("More intercepted protected Escape");
+        if (prevented || !expanded || currentPlayer()!==openedPlayer) throw Error("Shot closed on protected Escape");
       }
-      let prevented=false;
-      document.onkeydown({key:"Escape",target:{closest:q=>q.includes(".take-menu")?{}:null},preventDefault(){prevented=true;}});
-      if (!prevented || moreOpen || !expanded) throw Error("More did not close from its controls");
       const ready = () => fireMedia("loadeddata", 2);
       if (!useButton.disabled || !$("#feedback-composer").hidden) throw Error("Unloaded media allowed review");
       fireMedia("loadedmetadata",1);
@@ -828,8 +827,9 @@ vm.runInContext("patchChildren = (parent, replacement) => { parent.html = replac
         setDraft(text);
         document.oninput({target:{id:"feedback-text",value:text}});
       };
-      const submit = (value = "note") => {
+      const submit = async (value = "note") => {
         if (!mediaReady && currentPlayer()) ready();
+        if (value === "correction") await click({a:"fix"});
         return document.onsubmit({preventDefault(){},target:{id:"feedback-editor"},submitter:{value}});
       };
       type("Draft B");
@@ -843,7 +843,7 @@ vm.runInContext("patchChildren = (parent, replacement) => { parent.html = replac
       type("Draft A");
       await click({a:"Storyboard"});
       if ($("main").innerHTML.includes('id="feedback-editor"')) throw Error("Reference offered composer");
-      await click({a:"Take"});
+      await click({a:"preview",take:JSON.stringify("a")});
       if (tid !== "a" || activeDraft().text !== "Draft A") throw Error("Reference lost draft");
       await click({a:"preview",take:JSON.stringify("b")});
       if (activeDraft().text !== "Draft B") throw Error("Draft moved target");
@@ -960,11 +960,11 @@ vm.runInContext("patchChildren = (parent, replacement) => { parent.html = replac
       legacy.takes.push({...legacy.takes[0],id:cr},{...legacy.takes[0],id:lf});
       legacy.notes.push({text:"Carriage return target",take:cr});
       await click({a:"tab3"});
-      const legacyMarkup=$("main").innerHTML.split("Carriage return target")[1];
-      const attrs=legacyMarkup.match(/data-shot="([^"]*)" data-take="([^"]*)"/);
+      const legacyMarkup=$("main").innerHTML.split("Carriage return target")[0];
+      const attrs=[...legacyMarkup.matchAll(/data-shot="([^"]*)" data-take="([^"]*)"/g)].at(-1);
       const decode=value=>value.replaceAll("&quot;",'"').replaceAll("&amp;","&");
       await click({a:"feedback-context",shot:decode(attrs[1]),take:decode(attrs[2])});
-      if (tid!==cr || !$("main").innerHTML.includes("Notes on "+esc(JSON.stringify(cr)))) throw Error("Legacy ID changed");
+      if (tid!==cr || !$("main").innerHTML.includes("Note on "+esc(JSON.stringify(cr)))) throw Error("Legacy ID changed");
       const shotId=" Shot  A ";
       const token=String.fromCharCode(92)+"u0020";
       const expectedShot='"'+token+"Shot"+token+token+"A"+token+'"';
@@ -982,11 +982,10 @@ vm.runInContext("patchChildren = (parent, replacement) => { parent.html = replac
         await click({a:"preview",take:JSON.stringify(id)});
         const html=$("main").innerHTML;
         if (tid!==id || !html.includes("<small>"+esc(expectedShot)+"</small>") || !html.includes("<strong>"+esc(expectedShot)+"</strong>") ||
-            !html.includes('class="card-label">'+label) ||
-            !html.includes("<strong>"+label+"</strong>") ||
-            !html.includes("Notes on "+label) ||
-            (i!==1 && !html.includes("✓ In film · "+esc(labels[1]))) ||
-            !html.includes('class="card-label">'+esc(labels[1])+'<span class="film-badge">✓ In film'))
+            !html.includes('class="card-label"><span>'+label+'</span>') ||
+            !html.includes('aria-label="Decision on '+label+'"') ||
+            !html.includes("Note on "+label) ||
+            !html.includes('class="card-label"><span>'+esc(labels[1])+'</span><span class="film-badge" role="img" aria-label="In film"'))
           throw Error("Whitespace identity changed in shot, take, choice or note labels");
       }
       legacy.id="09";
@@ -1017,15 +1016,15 @@ vm.runInContext("patchChildren = (parent, replacement) => { parent.html = replac
       await click({a:"reload"});
       if (undoEdit) throw Error("Reload retained Undo");
       await click({a:"tab3"});
-      await click({a:"feedback-defer",item:"1"});
-      if (p.feedback.find(x=>x.id===1).state!=="deferred") throw Error("Feedback transition failed");
+      await click({a:"feedback-discard",item:"1"});
+      if (p.feedback.find(x=>x.id===1).state!=="discarded") throw Error("Feedback transition failed");
       const single=project.shots[0];
       single.takes=[{...project.shots[1].takes[0],id:"solo"}];
       project.revision++;
       await click({a:"reload"});
       await click({a:"tab0"});
       await click({a:"jump0"});
-      if ($("main").innerHTML.includes('id="takes"') || !$("main").innerHTML.includes("Notes on solo"))
+      if (!$("main").innerHTML.includes('id="takes"') || !$("main").innerHTML.includes("Note on solo"))
         throw Error("Single take did not offer compact capture");
       type("Single take note");
       await submit();
@@ -1038,7 +1037,7 @@ vm.runInContext("patchChildren = (parent, replacement) => { parent.html = replac
       project.shots=[single];
       project.revision++;
       await click({a:"reload"});
-      if (current()?.id!==single.id || !$("main").innerHTML.includes("Notes on solo")) throw Error("External first shot hidden");
+      if (current()?.id!==single.id || !$("main").innerHTML.includes("Note on solo")) throw Error("External first shot hidden");
       project.shots[0].takes=[];
       project.revision++;
       await click({a:"reload"});
@@ -1054,8 +1053,8 @@ vm.runInContext("patchChildren = (parent, replacement) => { parent.html = replac
       project.revision++;
       await click({a:"reload"});
       if (mode!=="Storyboard") throw Error("Attachment changed reference view");
-      await click({a:"Take"});
-      if (tid!=="first" || !$("main").innerHTML.includes("Notes on first") || !currentPlayer()) throw Error("First attached take unreachable");
+      await click({a:"preview",take:JSON.stringify("first")});
+      if (tid!=="first" || !$("main").innerHTML.includes("Note on first") || !currentPlayer()) throw Error("First attached take unreachable");
       project.shots[1].takes=[
         {id:"duplicate",status:"approved",path:"/media/test/"+"d".repeat(64),seconds:1},
         {id:"unique",status:"approved",path:"/media/test/"+"e".repeat(64),seconds:1},
@@ -1064,6 +1063,7 @@ vm.runInContext("patchChildren = (parent, replacement) => { parent.html = replac
       await click({a:"reload"});
       await click({a:"jump0"});
       await click({a:"jump1"});
+      if (tid!=="unique") throw Error("Opening the shot did not skip ambiguous takes");
       await click({a:"inspect-takes"});
       if (tid!=="duplicate" || currentPlayer() || !$("main").innerHTML.includes("Take context unavailable")) throw Error("Ambiguous default displayed another take");
       await click({a:"preview",take:JSON.stringify("unique")});
@@ -1280,6 +1280,326 @@ vm.runInContext("patchChildren = (parent, replacement) => { parent.html = replac
         with self.assertRaises(ValueError):
             b.public("test", invalid)
 
+    def test_discarded_feedback(self):
+        p = b.load("test")
+        s = b.shot("09", "Corner", 24, "")
+        s.update(selected="a", takes=[dict(id="a", status="approved"), dict(id="b", status="approved")])
+        p["shots"] = [s]
+        b.store("test", p)
+        manifest = b.folder("test") / "project.json"
+
+        def save(op, **fields):
+            return b.mutate("test", lambda latest: b.change(latest, dict(
+                project="test", revision=latest["revision"], op=op, **fields)))
+
+        def move(item, action):
+            return save("feedbackTransition", item=item, action=action)
+
+        def refuse(item, action, reason="Invalid feedback transition|Unknown feedback action"):
+            before = manifest.read_bytes()
+            with self.assertRaisesRegex(ValueError, reason):
+                move(item, action)
+            self.assertEqual(manifest.read_bytes(), before)
+
+        p = save("correction", shot="09", id="a", note="Glare")
+        footage = p["shots"]
+        item = p["feedback"][0]["id"]
+        # Every state accepts only its own actions.
+        actions = {
+            "open": {"defer": "deferred", "resolve": "resolved", "discard": "discarded"},
+            "deferred": {"resolve": "resolved", "discard": "discarded", "reopen": "open"},
+            "resolved": {"reopen": "open"},
+            "discarded": {"reopen": "open"},
+        }
+        reach = {"open": [], "deferred": ["defer"], "resolved": ["resolve"], "discarded": ["discard"]}
+        for state, allowed in actions.items():
+            for action in ("defer", "resolve", "discard", "reopen", "drop"):
+                with self.subTest(state=state, action=action):
+                    if b.load("test")["feedback"][0]["state"] != "open":
+                        move(item, "reopen")
+                    for step in reach[state]:
+                        move(item, step)
+                    if action not in allowed:
+                        refuse(item, action)
+                        continue
+                    p = move(item, action)
+                    self.assertEqual(p["feedback"][0], dict(id=item, kind="correction", text="Glare", shot="09",
+                                     take="a", createdRevision=item, state=allowed[action]))
+                    self.assertEqual(b.changes(p, p["revision"] - 1)["entries"], [dict(
+                        revision=p["revision"], op="feedbackTransition", shot="09", take="a", item=item,
+                        previousState=state, state=allowed[action])])
+                    self.assertEqual(p["shots"], footage)
+        for before, after in (("resolved", "discarded"), ("discarded", "resolved"),
+                              ("discarded", "deferred"), ("discarded", "discarded")):
+            forged = json.loads(json.dumps(p))
+            forged["activity"]["entries"][-1].update(previousState=before, state=after)
+            with self.assertRaises(ValueError):
+                b.changes(forged, 0)
+
+        # A discarded flag is closed, so a later Needs work save makes a new one.
+        p = save("review", shot="09", id="b", status="changes")
+        old = p["feedback"][-1]["id"]
+        move(old, "discard")
+        p = move(old, "reopen")
+        self.assertEqual(p["feedback"][-1]["state"], "open")
+        p = move(old, "discard")
+        self.assertEqual(b.public("test", p)[0]["feedback"][-1]["state"], "discarded")
+        p = save("review", shot="09", id="b", status="changes")
+        new = p["feedback"][-1]["id"]
+        self.assertNotEqual(old, new)
+        refuse(old, "reopen", "unresolved flag already exists")
+        move(new, "defer")
+        refuse(old, "reopen", "unresolved flag already exists")
+        move(new, "resolve")
+        self.assertEqual(next(x for x in move(old, "reopen")["feedback"] if x["id"] == old)["state"], "open")
+
+    def test_review_summary_matches_feedback(self):
+        p = b.load("test")
+        film = b.shot("20", "Film", 24, "")
+        film.update(selected="a", takes=[dict(id="a", status="approved"), dict(id="b", status="unreviewed"),
+                                         dict(id="twin", status="unreviewed"), dict(id="twin", status="unreviewed")],
+                    notes=[dict(text="Whole shot"), dict(text="On b", take="b", path="/private/x.mp4"),
+                           None, dict(take="a"), dict(text=5), dict(text="  "),
+                           dict(text="Lost", take="gone"), dict(text="Twin", take="twin"),
+                           dict(text="Opaque", take={"path": "/private/y.mp4"})])
+        broken = b.shot("10", "Unapproved choice", 24, "")
+        # Same take ID as the other shot's film pick, but this choice is not valid.
+        broken.update(selected="a", takes=[dict(id="a", status="unreviewed")], notes=[dict(text="Other a", take="a")])
+        p["shots"] = [film, broken]
+        b.store("test", p)
+
+        def save(op, **fields):
+            return b.mutate("test", lambda latest: b.change(latest, dict(
+                project="test", revision=latest["revision"], op=op, **fields)))
+
+        def show():
+            result = self.cli("review", "show", "test")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+
+        for take, text in (("a", "Glare"), ("a", "Flicker"), ("a", "Reframe"), ("b", "Too slow")):
+            save("correction", shot="20", id=take, note=text)
+        save("correction", shot="10", id="a", note="Wrong livery")
+        save("review", shot="20", id="b", status="changes")
+        save("feedbackTransition", item=2, action="resolve")
+        save("feedbackTransition", item=3, action="discard")
+        save("feedbackTransition", item=4, action="defer")
+        p = save("note", shot="20", id="a", note="Newest")
+        manifest = b.folder("test") / "project.json"
+        before = manifest.read_bytes()
+        report = show()
+        self.assertEqual(manifest.read_bytes(), before)
+        self.assertEqual([(x["id"], x["inFilm"]) for x in report["open"]], [(1, True), (5, False), (6, False)])
+        self.assertEqual([(x["id"], x["inFilm"]) for x in report["deferred"]], [(4, False)])
+        self.assertEqual([(e["item"], e["state"], e["text"]) for e in report["entries"]
+                          if e["op"] == "feedbackTransition"],
+                         [(2, "resolved", "Flicker"), (3, "discarded", "Reframe"), (4, "deferred", "Too slow")])
+        notes = [
+            dict(shot="20", take=None, text="Whole shot", inFilm=False),
+            dict(shot="20", take="b", text="On b", inFilm=False),
+            dict(shot="20", take="gone", text="Lost", inFilm=False, targetMissing=True),
+            dict(shot="20", take="twin", text="Twin", inFilm=False, targetMissing=True),
+            dict(shot="20", take="", text="Opaque", inFilm=False, targetMissing=True),
+            dict(shot="20", take="a", text="Newest", inFilm=True),
+            dict(shot="10", take="a", text="Other a", inFilm=False),
+        ]
+        self.assertEqual(report["notes"], notes)
+        self.assertEqual(report["skippedNotes"], 4)
+        self.assertNotIn("/private/", json.dumps(report))
+        # Confirming clears the changes, never the outstanding work or the notes.
+        self.assertEqual(self.cli("review", "confirm", "test", "--through", str(p["revision"])).returncode, 0)
+        after = show()
+        self.assertEqual(after["entries"], [])
+        for key in ("open", "deferred", "notes", "skippedNotes"):
+            self.assertEqual(after[key], report[key])
+        # Another film choice moves inFilm with it.
+        save("use", shot="20", id="b")
+        self.assertEqual([(x["id"], x["inFilm"]) for x in show()["open"]], [(1, False), (5, False), (6, True)])
+
+    def test_studio_fix_requests(self):
+        take = lambda uid, status="unreviewed", seconds=1: dict(id=uid, status=status, seconds=seconds)
+        first = b.shot("01", "Corner", 24, "Pan across the <grid>")
+        first.update(selected="a", takes=[take("a", "approved", 3), take("b")])
+        second = b.shot("02", "Bridge", 24, "")
+        second["takes"] = [take("x"), take("y"), take("z"), take("dup"), take("dup")]
+        second["notes"] = [dict(text="Look here", take="y"), dict(text="<b>Old</b>"), dict(text="Lost", take="gone")]
+        third = b.shot("03", "Finish", 24, "")
+        third.update(selected="missing", takes=[take("m")])
+        p = b.load("test")
+        p.update(shots=[first, second, third], revision=9, feedback=[
+            dict(id=i, createdRevision=i, kind=kind, text=text, shot=shot, take=uid, state=state)
+            for i, kind, text, shot, uid, state in (
+                (1, "correction", "Older <i>glare</i>", "01", "a", "deferred"),
+                (2, "flag", "Needs work", "01", "b", "open"),
+                (3, "correction", "Done already", "01", "a", "resolved"),
+                (4, "correction", "Dropped", "01", "a", "discarded"))])
+        p.pop("activity")
+        project = b.public("test", p)[0]
+        project["shots"][1]["previs"] = "/media/test/" + "a" * 64
+        script = r"""
+const fs = require("node:fs"), vm = require("node:vm");
+const server = JSON.parse(fs.readFileSync(0,"utf8"));
+const nodes = new Map(), requests = [];
+let failure = false, value = "";
+const patched = {set innerHTML(html){this.content={html};}};
+const document = {
+  querySelector(key){ if(!nodes.has(key)) nodes.set(key,{}); return nodes.get(key); },
+  querySelectorAll(){ return []; }, createElement(){ return patched; }
+};
+document.querySelector("dialog").querySelectorAll = () => [];
+document.querySelector("dialog").close = () => {};
+document.querySelector("dialog").querySelector = () => null;
+const ctx = vm.createContext({document,window:{},server,requests,AbortController,structuredClone,
+  setTimeout(){},clearTimeout(){},confirm:()=>true,alert(){},
+  localStorage:{getItem(){return null;},setItem(){}},
+  FormData: class { constructor(){ return [["note",value]]; } },
+  setValue: v => {value=v;}, fail: v => {failure=v;},
+  fetch: async (url,options) => {
+    if (url === "/projects") return {ok:true,json:async()=>[{id:"test",title:"Test"}]};
+    if (url !== "/save") return {ok:true,json:async()=>structuredClone(server)};
+    const d = JSON.parse(options.body); requests.push(d);
+    if (failure) throw Error("offline");
+    const n = ++server.revision, shot = server.shots.find(s=>s.id===d.shot), t = shot?.takes.find(t=>t.id===d.id);
+    if (d.op === "note") shot.notes.push({text:d.note,take:d.id});
+    else if (d.op === "correction") server.feedback.push({id:n,createdRevision:n,kind:"correction",text:d.note,shot:d.shot,take:d.id,state:"open"});
+    else if (d.op === "feedbackTransition") server.feedback.find(x=>x.id===d.item).state = {discard:"discarded",resolve:"resolved",reopen:"open"}[d.action];
+    else if (d.op === "use") { shot.selected=d.id; t.status="approved"; }
+    else if (d.op === "remove") shot.selected=null;
+    else throw Error("Unexpected operation "+d.op);
+    return {ok:true,json:async()=>structuredClone(server)};
+  }});
+vm.runInContext(fs.readFileSync(process.argv[1],"utf8"),ctx);
+vm.runInContext("patchChildren = (parent,next) => { parent.innerHTML = next.html; }",ctx);
+(async () => {
+  await new Promise(resolve=>setImmediate(resolve));
+  await vm.runInContext(`(async()=>{
+    const check = (ok,message) => { if(!ok) throw Error(message); };
+    const click = dataset => document.onclick({target:{closest:()=>({dataset})}});
+    const html = () => $("main").innerHTML;
+    const view = take => click({a:"preview",take:JSON.stringify(take)}).then(()=>{mediaReady=true;updateMediaControls();});
+    const type = text => { setValue(text); document.oninput({target:{id:"feedback-text",value:text}}); };
+    const submit = () => document.onsubmit({preventDefault(){},target:{id:"feedback-editor"}});
+    const tile = id => html().split('class="shot-cell"').find(x=>x.includes("<strong>"+id+"</strong>"));
+    const badge = () => tile("01").match(/fix-badge">([^<]*)/)?.[1];
+    const list = () => html().split('class="note-list"')[1].split('id="shot-list"')[0];
+    const before = structuredClone(p.feedback);
+
+    // Older items read as To fix without being rewritten.
+    check(badge()==="Fix requested","deferred request on the film take not badged");
+    await click({a:"jump0"}); mediaReady=true; updateMediaControls();
+    check(list().includes("To fix") && list().includes("Older &lt;i&gt;glare&lt;/i&gt;") && !list().includes("<i>"),"deferred item not shown as inert To fix");
+    check(list().includes("<summary>1 fixed · 1 discarded</summary>"),"closed requests not counted separately");
+    check(JSON.stringify(p.feedback)===JSON.stringify(before) && !requests.length,"reading changed feedback");
+    check(html().split("take-card").filter(x=>x.includes("fix-dot")).length===2,"strip did not mark both takes");
+
+    // Drafts keep their kind while parked and through recovery, and send the matching operation.
+    type("Too bright");
+    await click({a:"fix"});
+    check(activeDraft().text==="Too bright" && activeDraft().kind==="correction","Request fix lost typed text");
+    await view("b"); type("Nice move");
+    check(activeDraft().kind==="note","note took the parked draft's kind");
+    await click({a:"fix"}); await click({a:"fix-cancel"});
+    check(activeDraft().kind==="note" && activeDraft().text==="Nice move","Cancel did not return to a note with its text");
+    await view("a");
+    check(activeDraft().kind==="correction" && html().includes("Save fix request</button>") && !html().includes("Save note"),"parked fix request changed kind");
+    fail(true); await submit(); fail(false);
+    check(reviewReloadRequired && activeDraft().kind==="correction" && activeDraft().text==="Too bright","failed save lost the draft kind");
+    check(html().includes('data-a="edit" class="" disabled'),"edit allowed while writes are blocked");
+    await click({a:"direction"});
+    check(html().includes('id="shot-direction" class="open"') && html().includes("Pan across the &lt;grid&gt;"),"direction could not expand while writes are blocked");
+    await click({a:"direction"});
+    await click({a:"reload"}); mediaReady=true;
+    await click({a:"continue-draft"});
+    check(activeDraft().kind==="correction","continuing changed the draft kind");
+    const film = JSON.stringify([current().selected,current().takes,[...sourcePreferences]]);
+    await submit();
+    check(requests.at(-1).op==="correction" && requests.at(-1).id==="a" && draftKind()==="note" && !activeDraft(),"wrong operation or kind after save");
+    check(badge()==="2 fixes requested","badge did not count both requests");
+    const added = p.feedback.at(-1).id;
+
+    // Closing stays in place with Undo and never touches footage.
+    const change = (action,item) => click({a:"feedback-"+action,item:String(item)});
+    await change("resolve",added);
+    check(list().includes("✓ Fixed") && list().includes(">Undo</button>") && badge()==="Fix requested","fixed request did not stay in place");
+    await change("discard",1);
+    check(badge()===undefined && list().indexOf("Too bright")<list().indexOf("Older") && list().split(">Undo</button>").length===3,"discarded request moved or badge stayed");
+    await change("reopen",1);
+    check(badge()==="Fix requested" && requests.at(-1).action==="reopen","Undo did not restore the request");
+    await change("discard",1);
+    await click({a:"reload"}); mediaReady=true;
+    check(!list().includes(">Undo</button>"),"reload kept a closed request in place");
+    check(film===JSON.stringify([current().selected,current().takes,[...sourcePreferences]]) && tid==="a" && mode==="Take","fix requests changed choice, status, preview or tile");
+    await view("b"); await view("a");
+    check(!list().includes(">Undo</button>") && list().includes("<summary>2 fixed · 2 discarded</summary>"),"closed requests did not collapse after leaving");
+
+    // A closed flag can be undone, and an older flag cannot reopen beside a newer one.
+    await view("b");
+    check(list().includes("Marked needs work, no details"),"flag did not explain itself");
+    await change("resolve",2);
+    check(list().includes(">Undo</button>"),"closed flag lost Undo");
+    server.feedback.push({...server.feedback[1],id:++server.revision,createdRevision:server.revision,state:"open"});
+    await checkUpdates();
+    check(!list().includes('data-a="feedback-reopen" data-item="2"') && !list().includes(">Undo</button>"),"blocked flag offered Reopen");
+
+    // The badge follows the choice and external updates, and only the film pick tile shows it.
+    drafts.clear();
+    await click({a:"use"});
+    check(current().selected==="b" && badge()==="Fix requested","badge did not follow the new choice");
+    const row = html().split('class="verdict"')[1].split("</div></div>")[0];
+    check(row.includes('data-a="undo"'),"Undo missing");
+    current().takes[1].seconds=5; render();
+    check(/Timing differs.*data-a="undo"/s.test(html()),"Undo hid the timing warning");
+    server.feedback.push({id:++server.revision,createdRevision:server.revision,kind:"correction",text:"From Codex",shot:"01",take:"b",state:"open"});
+    await checkUpdates();
+    check(badge()==="2 fixes requested","external request did not update the badge");
+    await click({a:"preset-Previs"});
+    check(badge()===undefined,"badge shown while the tile displays another source");
+    await click({a:"preset-Mix"});
+
+    // Opening a shot with no choice previews a take and leaves the tile alone.
+    await click({a:"jump1"});
+    check(mode==="Take" && tid==="y" && tileSource(current())==="Previs","did not open on the take with feedback");
+    await view("z");
+    check(!sourcePreferences.has("02") && tileSource(current())==="Previs","preview without a choice saved a preference");
+    await click({a:"collapse"});
+    sourcePreferences.set("02","Take");
+    await click({a:"jump1"});
+    check(tid==="y" && tile("02").includes("No take in film"),"film pick preference did not open on a take");
+    await click({a:"collapse"});
+    for (const s of [server.shots[1],p.shots[1]]) s.notes=s.notes.filter(n=>n.take!=="y");
+    await click({a:"jump1"});
+    check(tid==="z","did not skip ambiguous takes for the last unique take");
+    mediaReady=true;
+    await click({a:"use"}); await click({a:"remove"}); await click({a:"collapse"}); await click({a:"jump1"});
+    check(mode==="Take" && tid==="z","removed choice did not open on a take");
+    await click({a:"Storyboard"}); await click({a:"collapse"}); await click({a:"jump1"});
+    check(mode==="Storyboard" && html().includes("Pick a take to decide") && html().includes(">Missing<"),"saved reference preference did not win");
+    await click({a:"jump2"});
+    check(html().includes("Invalid choice") && !html().includes('data-a="use"') && !html().includes("verdict-choices"),"invalid choice lost its warning");
+
+    // Feedback page groups.
+    await click({a:"tab3"});
+    const page = html(), at = text => page.indexOf(text);
+    check(page.includes("To fix <small>2</small>") && at("From Codex")<at("<h2>Notes"),"film requests not counted first");
+    check(!page.includes('id="other-takes"') && page.includes("<summary>3 fixed · 2 discarded</summary>"),"closed groups wrong");
+    check(at("&lt;b&gt;Old&lt;/b&gt;")>at("<h2>Notes") && !page.includes("<b>Old") && page.includes("Whole shot") && page.includes("gone · Unavailable"),"notes section wrong");
+    check(!page.includes("Defer") && !page.slice(at("<h2>Notes")).includes("note-act"),"unexpected feedback action");
+    await change("reopen",1);
+    check(html().includes("<summary>1 on takes not in the film</summary>") && html().includes("To fix <small>2</small>"),"request on another take counted in the film");
+    await change("resolve",1);
+    check(html().includes("<summary>0 on takes not in the film</summary>") && html().includes(">Undo</button>"),"closed request left its place on Feedback");
+    await click({a:"tab0"}); await click({a:"tab3"});
+    check(!html().includes('id="other-takes"') && !html().includes(">Undo</button>"),"closed request did not collapse after leaving Feedback");
+    server.shots=[]; server.feedback=[]; server.revision++;
+    await click({a:"reload"});
+    check(html().includes("Nothing to fix in the current film.") && html().includes("No notes yet."),"empty states missing");
+  })()`,ctx);
+})().catch(err=>{console.error(err);process.exitCode=1;});
+"""
+        result = subprocess.run(["node", "-e", script, str(b.ROOT / "web/app.js")],
+                                input=json.dumps(project).encode(), capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+
     def test_project_activity(self):
         project = b.load("test")
         first = b.shot("09", "Corner", 24, "Pan")
@@ -1406,7 +1726,8 @@ vm.runInContext("patchChildren = (parent, replacement) => { parent.html = replac
         manifest = b.folder("test") / "project.json"
         original = manifest.read_bytes()
         self.assertEqual(show(), dict(project="test", revision=0, reviewedThrough=None,
-                                     baseline=0, complete=True, entries=[], open=[], deferred=[]))
+                                     baseline=0, complete=True, entries=[], open=[], deferred=[],
+                                     notes=[], skippedNotes=0))
         self.assertEqual(show(), show())
         self.assertEqual(manifest.read_bytes(), original)
         p = b.load("test")
@@ -1432,13 +1753,19 @@ vm.runInContext("patchChildren = (parent, replacement) => { parent.html = replac
         report = show()
         self.assertEqual(report, show())
         self.assertEqual(manifest.read_bytes(), original)
-        self.assertEqual(report["entries"], b.changes(p, 0)["entries"])
+        # The summary adds each request's wording to its transitions. The changes output stays as saved.
+        saved = b.changes(p, 0)["entries"]
+        texts = {4: "Needs work", 6: "Already addressed"}
+        self.assertEqual(report["entries"], [
+            dict(e, text=texts[e["revision"]]) if e["revision"] in texts else e for e in saved])
+        self.assertFalse(any("text" in e for e in saved if e["op"] == "feedbackTransition"))
+        self.assertEqual(report["notes"], [dict(shot="09", take="a", text="Observation", inFilm=True)])
         self.assertEqual(report["open"], [
-            dict(id=2, shot="09", take="a", kind="correction", createdRevision=2, state="open", text=note),
-            dict(id=7, shot="09", take="a", kind="correction", createdRevision=7, state="open", text="Second correction"),
+            dict(id=2, shot="09", take="a", kind="correction", createdRevision=2, state="open", text=note, inFilm=True),
+            dict(id=7, shot="09", take="a", kind="correction", createdRevision=7, state="open", text="Second correction", inFilm=True),
         ])
         self.assertEqual(report["deferred"], [
-            dict(id=3, shot="09", take="b", kind="flag", createdRevision=3, state="deferred", text="Needs work")])
+            dict(id=3, shot="09", take="b", kind="flag", createdRevision=3, state="deferred", text="Needs work", inFilm=False)])
         self.assertNotIn("/private/", json.dumps(report))
         self.assertNotIn("/secret/", json.dumps(report))
         shown = report["revision"]
@@ -1456,6 +1783,7 @@ vm.runInContext("patchChildren = (parent, replacement) => { parent.html = replac
         self.assertEqual(reopened["entries"], b.changes(before_confirm, shown)["entries"])
         self.assertEqual(reopened["open"], report["open"])
         self.assertEqual(reopened["deferred"], report["deferred"])
+        self.assertEqual(reopened["notes"], report["notes"])
         b.create("other", b.fresh("Other", ""))
         self.assertIsNone(show("other")["reviewedThrough"])
         self.assertEqual(confirm(0, "other").returncode, 0)
@@ -1483,7 +1811,8 @@ vm.runInContext("patchChildren = (parent, replacement) => { parent.html = replac
             return self.cli("review", "confirm", "test", "--through", str(n))
 
         self.assertEqual(json.loads(show().stdout), dict(project="test", revision=4,
-                         reviewedThrough=None, baseline=4, complete=False, entries=[], open=[], deferred=[]))
+                         reviewedThrough=None, baseline=4, complete=False, entries=[], open=[], deferred=[],
+                         notes=[], skippedNotes=0))
         for invalid in ("-1", "+4", "4.0", "x", "3", "5"):
             self.assertNotEqual(confirm(invalid).returncode, 0)
         self.assertEqual(self.update(4, {"intent": "First known edit"}).returncode, 0)

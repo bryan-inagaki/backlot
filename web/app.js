@@ -31,7 +31,7 @@ let p,
   mediaReady = false,
   historyOpen = false,
   undoEdit,
-  moreOpen = false,
+  fixTarget = null, closedHere = {place: "", ids: new Set()}, directionOpen = false,
   reviewSession,
   reviewReloadRequired = false,
   updateBlocked = false, updateEpoch = 0, updatePending = false, updateTimer,
@@ -158,7 +158,7 @@ function applyUpdate(snapshot) {
   const oldSource = mode === "Take" ? find(oldShot?.takes || [],tid)?.path :
     mode === "Previs" ? oldShot?.previs : oldShot?.storyboard;
   const arrivals = markArrivals(before,snapshot);
-  clearUndo(); moreOpen = false;
+  clearUndo();
   if (reviewSession) {
     reviewSession = null; $("dialog").close();
     notify("Project changed. Inspect the current submission again.");
@@ -210,10 +210,9 @@ const options = (a, id, label = (x) => x.label) =>
         `<option value="${esc(x.id)}" ${x.id === id ? "selected" : ""}>${esc(label(x))}</option>`,
     )
     .join("");
-const mutationActions = new Set(["new", "edit", "add", "select", "mix", "export",
-  "unreviewed", "approved", "changes", "rejected", "add-feedback", ...pickerOps]);
+const mutationActions = new Set(["new", "edit", "add", "mix", "export", ...pickerOps]);
 const btn = (a, t, c = "") =>
-  `<button type="button" data-a="${a}" class="${c}"${(writesBlocked() || (outdatedMedia && ["mix","export","select",...pickerOps].includes(a))) && mutationActions.has(a) ? " disabled" : ""}>${t}</button>`;
+  `<button type="button" data-a="${a}" class="${c}"${(writesBlocked() || (outdatedMedia && ["mix","export",...pickerOps].includes(a))) && mutationActions.has(a) ? " disabled" : ""}>${t}</button>`;
 const clock = (f) =>
   [
     Math.floor(f / p.delivery.fps / 60),
@@ -283,13 +282,13 @@ function validateProject(project, expectedId) {
       new Set(project.feedback.map(x => x.id)).size !== project.feedback.length ||
       !project.feedback.every(x => Number.isInteger(x.id) && x.id > 0 &&
         x.id === x.createdRevision && x.id <= project.revision &&
-        ["open", "deferred", "resolved"].includes(x.state) &&
+        ["open", "deferred", "resolved", "discarded"].includes(x.state) &&
         ["correction", "flag"].includes(x.kind) && typeof x.text === "string" &&
         creativeNonblank.test(x.text) && x.take != null && context(project, x.shot, x.take))) {
     throw Error("Invalid feedback response. Reload before editing.");
   }
 }
-function installProject(project, newProject) {
+function installProject(project, newProject, inPlace = false) {
   validateProject(project, newProject ?? pid);
   const previous = { p, pid, index, tab, mode, tid, film, mix, questionIndex, reviewReloadRequired, expanded, preset, unavailableShot, sourcePreferences, preferenceStorageFailed };
   try {
@@ -313,7 +312,7 @@ function installProject(project, newProject) {
           tid = chosen(current())?.id;
       }
       else { unavailableShot = previousShot; index = -1; }
-      render();
+      render(inPlace);
     }
   } catch (err) {
     ({ p, pid, index, tab, mode, tid, film, mix, questionIndex, reviewReloadRequired, expanded, preset, unavailableShot, sourcePreferences, preferenceStorageFailed } = previous);
@@ -327,19 +326,17 @@ function matchingNotes(project, shot, take, text) {
   return s.notes.filter(n => (n.take ?? null) === take && n.text === text).length;
 }
 async function save(op, fields = {}, draft) {
-  if (saving || loading || writesBlocked() || (outdatedMedia && (draft || pickerOps.includes(op) || ["review","select","mix","export"].includes(op)))) return;
+  if (saving || loading || writesBlocked() || (outdatedMedia && (draft || pickerOps.includes(op) || ["mix","export"].includes(op)))) return;
   const project = draft?.project ?? pid;
   const revision = draft?.revision ?? p.revision;
   const picker = pickerOps.includes(op);
-  const review = op === "review" || op === "select";
   const shot = current();
-  const take = (picker || review) && find(shot.takes, fields.id);
+  const take = picker && find(shot.takes, fields.id);
   const before = picker && take && {selected: shot.selected ?? null, status: take.status};
   const expected = picker && take && pickerExpected(op, shot, take);
-  if ((picker || review) && ((picker && !expected) || !validTake(shot, fields.id) ||
+  if (picker && (!expected || !validTake(shot, fields.id) ||
       (shot.selected != null && !selectedTake(shot)))) return notify("Invalid take choice or target. Repair or reload the project.");
   clearUndo();
-  moreOpen = false;
   freezeEditor(true);
   try {
     if (draft && (draft !== activeDraft() || project !== pid ||
@@ -371,23 +368,10 @@ async function save(op, fields = {}, draft) {
           item.shot !== fields.shot || item.take !== fields.id || item.text !== fields.note)
         throw Error("Unexpected correction result.");
     }
-    if (op === "review" && fields.status === "changes" &&
-        !(updated.feedback || []).some(x => x.kind === "flag" && x.state !== "resolved" &&
-          x.shot === current()?.id && x.take === fields.id))
-      throw Error("Unexpected flag result.");
     if (op === "feedbackTransition") {
       const item = find(updated.feedback || [], fields.item);
-      if (item?.state !== {defer: "deferred", resolve: "resolved", reopen: "open"}[fields.action])
+      if (item?.state !== {discard: "discarded", resolve: "resolved", reopen: "open"}[fields.action])
         throw Error("Unexpected feedback result.");
-    }
-    if (review) {
-      const result = context(updated, shot.id, fields.id);
-      const status = op === "review" ? fields.status : take.status;
-      const selected = op === "select" ? take.id :
-        status !== "approved" && shot.selected === take.id ? null : shot.selected ?? null;
-      if (!result || find(result.takes, fields.id)?.status !== status ||
-          (result.selected ?? null) !== selected)
-        throw Error("Unexpected review result. Reload before retrying.");
     }
     if (picker) {
       const result = context(updated, shot.id, fields.id);
@@ -398,11 +382,17 @@ async function save(op, fields = {}, draft) {
         throw Error("Unexpected take decision. Reload before retrying.");
     }
     const key = draft && draftKey(draft.shot, draft.id);
-    if (draft) drafts.delete(key);
-    try { installProject(updated); }
+    if (draft) { drafts.delete(key); fixTarget = null; }
+    if (op === "feedbackTransition") closedHere.ids[fields.action === "reopen" ? "delete" : "add"](fields.item);
+    // Feedback never touches the footage, so keep the open player and its position.
+    try { installProject(updated, undefined, !!draft || op === "feedbackTransition"); }
     catch (err) {
       if (draft) drafts.set(key, draft);
       throw err;
+    }
+    if (draft && $("#feedback-text")) {
+      $("#feedback-text").value = activeDraft()?.text ?? "";
+      updateMediaControls();
     }
     if (picker && op !== "undo") {
       undoEdit = {id: fields.id, shot: shot.id, revision: updated.revision, before};
@@ -420,6 +410,8 @@ async function save(op, fields = {}, draft) {
   } finally {
     freezeEditor(false);
     if (tab === 0) updateMediaControls();
+    // The pressed button was replaced by its opposite. Keep the keyboard on that request.
+    if (op === "feedbackTransition") $(`button.note-act.main[data-item="${Number(fields.item)}"]`)?.focus?.({preventScroll: true});
   }
 }
 async function load(id) {
@@ -430,7 +422,7 @@ async function load(id) {
   }
   if (reviewReloadRequired && !id) id = pid;
   stopUpdates();
-  clearUndo(); moreOpen = false;
+  clearUndo();
   const sequence = ++loadSequence;
   loading = true;
   $("main").inert = $("nav").inert = true;
@@ -461,6 +453,7 @@ async function load(id) {
         if (project.revision < p.revision) throw Error("Project revision regressed");
         const previousProject = p;
         outdatedMedia = false;
+        closedHere.place = "";
         installProject(project);
         const arrivals = markArrivals(previousProject,project);
         if (arrivals) notify(arrivals === 1 ? "New take attached" : arrivals + " new takes attached");
@@ -471,7 +464,7 @@ async function load(id) {
       } else {
         installProject(project, next);
         updateBlocked = false; newTakes.clear(); outdatedMedia = false;
-        drafts.clear();
+        drafts.clear(); fixTarget = null;
         render();
       }
     } else {
@@ -549,8 +542,13 @@ function tileSource(s) {
 function followSource(s) {
   mode = tileSource(s);
   tid = selectedTake(s)?.id;
-  if (preset === "Mix" && !sourcePreferences.has(s.id) && !s.previs && !s.storyboard && s.selected == null && !tid)
-    tid = s.takes.at(-1)?.id;
+  // Open on footage rather than a reference while nothing is chosen, so feedback stays in view.
+  if (preset !== "Mix" || s.selected != null || (sourcePreferences.get(s.id) ?? "Take") !== "Take") return;
+  const takes = s.takes.filter(t => validTake(s,t.id));
+  const reviewed = takes.filter(t => t.status === "changes" || s.notes.some(n => n.take === t.id) ||
+    p.feedback.some(x => x.shot === s.id && x.take === t.id));
+  const take = reviewed.at(-1) ?? takes.at(-1);
+  if (take) { mode = "Take"; tid = take.id; }
 }
 function revealTile(focus = false) {
   const tile = $(`.shot-tile[data-a="jump${index}"]`);
@@ -559,7 +557,7 @@ function revealTile(focus = false) {
 }
 function collapse() {
   outdatedMedia = false;
-  expanded = false; moreOpen = false; historyOpen = false;
+  expanded = false; historyOpen = false; directionOpen = false;
   render(); revealTile(true);
 }
 function jump(n, toggle = false) {
@@ -568,7 +566,7 @@ function jump(n, toggle = false) {
   if (expanded && n === index && !outdatedMedia) return;
   outdatedMedia = false;
   if (n !== index) clearUndo();
-  moreOpen = false;
+  directionOpen = false;
   index = n; expanded = true; unavailableShot = undefined;
   followSource(current());
   if (mode === "Take") newTakes.delete(takeKey(current().id,tid));
@@ -577,6 +575,7 @@ function jump(n, toggle = false) {
 }
 function render(inPlace = false) {
   if (outdatedMedia) inPlace = true;
+  keepClosedInPlace();
   if (tab === 1 && !inPlace) screeningStems = new Map(stemEntries(p.audio.stems));
   const navigation = ["Shots", "Film & sound", "Brief", "Feedback"]
     .map((x, i) => btn("tab" + i, x, i === tab ? "active" : ""))
@@ -596,6 +595,7 @@ function render(inPlace = false) {
   document.title = p.title + " · Backlot";
   if (!inPlace) $("nav").innerHTML = navigation;
   const gridScroll = $("#shot-list")?.scrollTop || 0;
+  const oldStrip = $("#takes"), stripShot = oldStrip?.dataset?.shot, stripScroll = oldStrip?.scrollLeft;
   if (inPlace) {
     const template = document.createElement("template");
     template.innerHTML = content;
@@ -628,6 +628,7 @@ function render(inPlace = false) {
       update();
     }
     bindTileMedia();
+    fitDirection();
     const board = $("#shot-video")?.querySelector?.("img");
     if (board) board.addEventListener("error", () => board.replaceWith(document.createTextNode("Storyboard unavailable")));
     updateMediaControls();
@@ -635,12 +636,14 @@ function render(inPlace = false) {
   }
   if (tab === 0 && !inPlace) {
     const rail = $("#takes"), card = $('.take-card[aria-pressed="true"]');
+    if (rail?.dataset && rail.dataset.shot === stripShot) rail.scrollLeft = stripScroll;
     if (rail?.getBoundingClientRect && card?.getBoundingClientRect) {
       const visible = rail.getBoundingClientRect(), target = card.getBoundingClientRect();
       if (target.right > visible.right) rail.scrollLeft += target.right - visible.right;
       else if (target.left < visible.left) rail.scrollLeft -= visible.left - target.left;
     }
   }
+  if (tab === 3) bindTileMedia();
   $("header button[data-a=new]").disabled = writesBlocked();
   if (tab === 1 && !inPlace) sync();
 }
@@ -686,12 +689,20 @@ function patchChildren(parent, replacement) {
   }
 }
 function bindTileMedia() {
-  for (const img of document.querySelectorAll(".take-card img,.shot-tile img")) {
+  for (const img of document.querySelectorAll(".take-card img,.shot-tile img,.fb-shot img")) {
     img.addEventListener("error", () => {
       const fallback = document.createElement("span");
       fallback.className = "no-poster";
-      fallback.textContent = img.closest(".shot-cell")?.querySelector(".source-Storyboard") ? "Storyboard unavailable" : "No poster";
+      fallback.textContent = img.closest(".source-card") ? "Unavailable" : img.closest(".shot-cell")?.querySelector(".source-Storyboard") ? "Storyboard unavailable" : "No poster";
       img.replaceWith(fallback);
+    }, {once:true});
+  }
+  for (const clip of document.querySelectorAll(".source-card video")) {
+    clip.addEventListener("error", () => {
+      const fallback = document.createElement("span");
+      fallback.className = "no-poster";
+      fallback.textContent = "Unavailable";
+      clip.replaceWith(fallback);
     }, {once:true});
   }
   for (const clip of document.querySelectorAll(".shot-tile video")) {
@@ -728,14 +739,14 @@ function shots() {
     const label = source === "Take" && choice ? "Take · "+identityLabel(choice.id) : sourceLabels[source];
     const gap = source === "Take" ? (choice ? "Media unavailable" : "No take in film") : sourceLabels[source]+" unavailable";
     const picture = source === "Previs" && asset ? `<video muted playsinline preload="auto" aria-label="Pre-vis" src="${esc(asset)}#t=0.1"></video><span class="preview-fallback">Pre-vis · No preview</span>` : asset && poster ? `<img alt="" src="${esc(poster)}">` : asset ? `<span>${sourceLabels[source]} · No poster</span>` : `<span>${gap}</span>`;
-    return `<div class="shot-cell" data-stable="${esc(JSON.stringify(shot.id))}"><button class="shot-tile" data-a="jump${i}" aria-pressed="${expanded && index===i}" ${expanded && index===i ? 'aria-current="true"' : ""}><div class="tile-picture">${picture}${shot.takes.some(t => newTakes.has(takeKey(shot.id,t.id))) ? '<span class="new-badge">New</span>' : ""}</div><div class="tile-title"><strong>${esc(identityLabel(shot.id))}</strong> ${esc(shot.title)}</div>${shot.takes.length>1 ? `<small>${shot.takes.length} takes</small>` : ""}</button>
+    return `<div class="shot-cell" data-stable="${esc(JSON.stringify(shot.id))}"><button class="shot-tile" data-a="jump${i}" aria-pressed="${expanded && index===i}" ${expanded && index===i ? 'aria-current="true"' : ""}><div class="tile-picture">${picture}${shot.takes.some(t => newTakes.has(takeKey(shot.id,t.id))) ? '<span class="new-badge">New</span>' : ""}${source === "Take" && choice && openFixes(shot.id,choice.id) ? `<span class="fix-badge">${fixLabel(openFixes(shot.id,choice.id))}</span>` : ""}</div><div class="tile-title"><strong>${esc(identityLabel(shot.id))}</strong> ${esc(shot.title)}</div>${shot.takes.length>1 ? `<small>${shot.takes.length} takes</small>` : ""}</button>
       ${preset==="Mix" && context(p,shot.id,null) ? `<select class="source-${source}" data-source-index="${i}" aria-label="Source for ${esc(identityLabel(shot.id))}">${sourceModes.map(m=>`<option value="${m}" ${source===m?"selected":""}>${esc(m===source ? label : sourceLabels[m])}</option>`).join("")}</select>` : `<span class="tile-source source-${source}">${esc(label)}</span>`}</div>`;
   }).join("");
   const toolbar = `<div class="row spread shots-toolbar"><h2>Shot list</h2><div class="row presets">${[["Mix","My mix"],["Boards","Boards"],["Previs","Pre-vis"],["Take","Film picks"]].map(([id,label])=>`<button data-a="preset-${id}" aria-pressed="${preset===id}">${label}</button>`).join("")}</div>${btn("add","＋ Add shot")}</div>`;
   const grid = `<div id="shot-list"><div class="shot-grid">${tiles}</div></div>`;
   const warning = preferenceStorageFailed ? '<small>Source preferences are available for this session only.</small>' : "";
   const wrap = detail => `<section class="unified-shots">${toolbar}${warning}${detail}${grid}</section>`;
-  if (!expanded) return wrap(undoEdit && s && undoEdit.shot===s.id && (selectedTake(s) || s.selected == null) ? `<div class="row undo-edit">Saved · ${esc(identityLabel(undoEdit.id))} ${btn("undo","Undo")}</div>` : "");
+  if (!expanded) return wrap(undoEdit && s && undoEdit.shot===s.id && (selectedTake(s) || s.selected == null) ? `<div class="row undo-edit">Saved · ${esc(identityLabel(undoEdit.id))} ${undoButton()}</div>` : "");
   if ((!s || !context(p,s.id,null)) && outdatedMedia) return wrap(`<div class="shot-desk"><div id="shot-video" class="viewer"></div><article class="shot-detail"><p>Shot context unavailable · ${esc(identityLabel(unavailableShot))} ${btn("collapse","Collapse")}</p></article></div>`);
   if (!s || !context(p,s.id,null)) return wrap(`<p>Shot context unavailable · ${esc(identityLabel(unavailableShot ?? s?.id))} ${btn("collapse","Collapse")}</p>`);
   const t = validTake(s, tid) ? find(s.takes, tid) : null, selected = selectedTake(s);
@@ -743,39 +754,67 @@ function shots() {
   const available = mode === "Take" && t && validTake(s, tid);
   const canDecide = available && !invalid && !writesBlocked() && !outdatedMedia;
   const active = selected === t && !!selected;
+  const direction = (s.direction || "").trim() ? s.direction : "";
   const start = p.shots.slice(0, index).reduce((a,b) => a+b.frames, p.bumpers?.head || 0);
   const display = mode === "Storyboard" ? (s.storyboard ? `<img src="${esc(s.storyboard)}" alt="Storyboard">` : "Storyboard unavailable") :
     mode === "Previs" ? (s.previs ? video(s.previs) : "Pre-vis unavailable") : t ? video(t.path, t.poster) : s.takes.length || tid != null ? "Take context unavailable" : "No take attached";
-  const more = canDecide && moreOpen ? `<div class="take-menu"><strong>${esc(identityLabel(t.id))}</strong>
-    ${active ? btn("remove", "Remove from film") : ""}
-    ${t.status === "rejected" ? btn("restore", "Restore") : btn("reject", active ? "Reject and remove from film" : "Reject")}
-    ${t.status !== "approved" ? btn("approved", "Approve") : ""}
-    ${btn("changes", active ? "Needs work and remove from film" : "Needs work")}
-    ${btn("more", "Close")}</div>` : "";
   const poster = x => x?.poster ? `<img alt="" src="${esc(x.poster)}">` : '<span class="no-poster">No poster</span>';
-  const cards = s.takes.map(x => `<button class="take-card" data-a="preview" data-take="${esc(JSON.stringify(x.id))}" aria-pressed="${validTake(s,x.id) && tid === x.id}" ${validTake(s,x.id) ? "" : "disabled"}>${poster(x)}${newMarker(s.id,x.id)}
-    <div class="card-label">${esc(identityLabel(x.id))}${selected === x ? '<span class="film-badge">✓ In film</span>' : ""}</div></button>`).join("");
+  const sources = [["Storyboard","Board",s.storyboard],["Previs","Pre-vis",s.previs]]
+    .filter(([id,,path]) => path || mode === id).map(([id,label,path]) => {
+      const picture = !path ? '<span class="no-poster">Missing</span>' : id === "Previs" ?
+        `<video muted playsinline preload="metadata" tabindex="-1" src="${esc(path)}#t=0.1"></video>` : `<img alt="" src="${esc(path)}">`;
+      return `<button class="take-card source-card" data-a="${id}" aria-pressed="${mode === id}">${picture}<div class="card-label"><span>${label}</span></div></button>`;
+    }).join("");
+  const cards = s.takes.map(x => {
+    const valid = validTake(s,x.id);
+    return `<button class="take-card" data-a="preview" data-take="${esc(JSON.stringify(x.id))}" aria-pressed="${mode === "Take" && valid && tid === x.id}" ${valid ? "" : "disabled"}>${poster(x)}${newMarker(s.id,x.id)}
+    <div class="card-label"><span>${esc(identityLabel(x.id))}</span>${selected === x ? '<span class="film-badge" role="img" aria-label="In film" title="In film">✓</span>' : ""}</div>${valid && openFixes(s.id,x.id) ? '<span class="fix-dot" role="img" aria-label="Fix requested" title="Fix requested"></span>' : ""}</button>`;
+  }).join("");
+  const problems = [invalid ? filmIdentity(s) : "",
+    s.takes.some(x => !validTake(s,x.id)) ? "Some take IDs are missing or ambiguous." : ""].filter(Boolean);
   return wrap(`<div class="shot-desk"><div class="viewer" id="shot-video">${display}</div>
     <article class="shot-detail">
-    <div class="row spread shot-heading"><h2><small>${esc(identityLabel(s.id))}</small> ${esc(s.title)}</h2><div class="row source-switch">${[["Storyboard","Storyboard",s.storyboard],["Previs","Pre-vis",s.previs],["Take","Takes",s.takes.length]].map(([id,label,exists]) => `<button data-a="${id}" aria-pressed="${mode===id}">${label}${id === "Take" && s.takes.length === 1 && mode !== "Take" ? newMarker(s.id,s.takes[0].id) : ""}${exists ? "" : " · missing"}</button>`).join("")}</div><div class="row shot-nav">
-    ${btn("collapse","Collapse")}<button data-a="prev" aria-label="Previous shot" ${index === 0 ? "disabled" : ""}>‹</button><button data-a="next" aria-label="Next shot" ${index === p.shots.length-1 ? "disabled" : ""}>›</button></div></div>
-
+    <div class="shot-heading"><h2><small>${esc(identityLabel(s.id))}</small> ${esc(s.title)}</h2><div class="row shot-nav">
+    <button data-a="prev" aria-label="Previous shot" ${index === 0 ? "disabled" : ""}>‹</button><button data-a="next" aria-label="Next shot" ${index === p.shots.length-1 ? "disabled" : ""}>›</button><button data-a="collapse" aria-label="Close shot" title="Close">×</button></div>
+    <div class="shot-plan"><p id="shot-direction" class="${directionOpen ? "open" : ""}">${direction ? esc(direction) : "No shot direction"}</p>
+    <button type="button" data-a="direction" aria-expanded="${directionOpen}" aria-controls="shot-direction" ${directionOpen ? "" : "hidden"}>${directionOpen ? "Less" : "More"}</button>
+    ${btn("edit",direction ? "Edit" : "Add")}<small>${clock(start)} – ${clock(start+s.frames)}</small></div></div>
     <div class="review-controls">
-    ${mode === "Take" && !t && s.takes.length ? btn("inspect-takes","Inspect takes" + (s.takes.length === 1 ? newMarker(s.id,s.takes[0].id) : "")) : ""}
-    ${invalid ? '<p role="alert">'+filmIdentity(s)+'</p>' : ""}
-    ${s.takes.some(x => !validTake(s,x.id)) ? '<p role="alert">Some take IDs are missing or ambiguous.</p>' : ""}
-    <div class="row take-now">${mode === "Take" && t ? `<strong>${esc(identityLabel(t.id))}${newMarker(s.id,t.id)}</strong><span class="${active ? "film-badge" : "preview-badge"}">${active?"✓ In film":"Preview"}</span>
-    <small>${t.status === "changes" ? "Needs work" : esc(t.status)} · ${+Number(t.seconds).toFixed(2)}s ${Math.round(t.seconds*p.delivery.fps)!==s.frames?"· Timing differs":""}</small>` : mode === "Take" && (tid != null || s.takes.length) ? `<strong>${esc(identityLabel(tid))}</strong><span class="preview-badge">Context unavailable</span>` : ""}
-    <div class="row decision-actions">${canDecide && !active ? '<button data-a="use" class="gold" data-media-required disabled>'+ (t.status==="rejected"?"Restore & use in film":"Use in film")+'</button>' : ""}
-    ${canDecide ? btn("more","More") : ""}</div></div>${more}
-    <div class="row spread shot-context"><span>${selected ? mode === "Take" && active ? "" : `<button class="film-shortcut" data-a="chosen">✓ In film · ${esc(identityLabel(selected.id))}</button>` : invalid ? "" : "No take in film"}</span><small>${clock(start)} – ${clock(start+s.frames)}</small></div>
-    ${undoEdit && !invalid && undoEdit.shot===s.id ? `<div class="row undo-edit"><span>Saved · ${esc(identityLabel(undoEdit.id))}</span>${btn("undo","Undo")}</div>` : ""}
-    ${mode==="Take" && s.takes.length>1 ? '<div id="takes">'+cards+'</div>' : ""}
+    ${problems.map(text => `<p role="alert">${text}</p>`).join("")}
+    ${sources || cards ? `<div id="takes" data-shot="${esc(JSON.stringify(s.id))}">${sources}${sources && cards ? '<span class="strip-gap"></span>' : ""}${cards}</div>` : ""}
+    ${decisionRow(s, available ? t : null, {invalid, active, canDecide})}
     </div>
-    <div class="review-notes">${available ? inlineFeedback(s,t) : ""}</div>
-    ${historyOpen ? '<div class="shot-history"><h3>Shot history</h3>'+feedbackGroups(s.id,true,null)+'</div>' : ""}
-    <details><summary>Shot direction</summary><p>${esc(s.direction || "No direction yet.")}</p></details>${btn("edit","Edit plan","plain")}
+    <div class="review-notes">${available ? inlineFeedback(s,t) : ""}<div class="note-list">${available ? noteList(s,t.id) : ""}
+    ${historyOpen ? `<section class="shot-history"><h3>Shot history</h3>${noteList(s,null)}</section>` : ""}</div></div>
     </article></div>`);
+}
+function undoButton(named) {
+  const id = esc(identityLabel(undoEdit.id));
+  return `<button type="button" data-a="undo" class="undo-link" aria-label="Undo last decision on ${id}"${writesBlocked() || outdatedMedia ? " disabled" : ""}>Undo${named ? " · " + id : ""}</button>`;
+}
+function decisionRow(s, t, {invalid, active, canDecide}) {
+  const undo = undoEdit && !invalid && undoEdit.shot === s.id ? undoButton(t?.id !== undoEdit.id) : "";
+  if (!t) {
+    const prompt = mode === "Take" ? (s.takes.length ? btn("inspect-takes","Inspect takes") : "") :
+      s.takes.length ? '<span class="take-facts">Pick a take to decide or leave notes.</span>' : "";
+    return prompt || undo ? `<div class="verdict">${prompt}${undo}</div>` : "";
+  }
+  const id = esc(identityLabel(t.id)), off = canDecide ? "" : " disabled", rejected = t.status === "rejected";
+  const film = active ?
+    `<button data-a="remove" class="v-film" aria-pressed="true" aria-label="✓ In film. Remove ${id} from the film" title="Remove from film"${off}>✓ In film</button>` :
+    `<button data-a="use" class="v-film" aria-pressed="false" aria-label="Use in film. Approve and choose ${id}" data-media-required disabled>Use in film</button>`;
+  const reject = rejected ?
+    `<button data-a="restore" class="v-reject" aria-pressed="true" aria-label="Rejected. Return ${id} to unreviewed" title="Return to unreviewed"${off}>Rejected</button>` :
+    `<button data-a="reject" class="v-reject" aria-pressed="false" aria-label="Reject ${id}${active ? " and remove it from the film" : ""}"${off}>Reject</button>`;
+  const fixes = openFixes(s.id,t.id);
+  // The row's own buttons already say In film and Rejected.
+  const status = t.status === "changes" ? "Needs work" : t.status === "approved" ? (active ? "" : "Approved") :
+    ["rejected","unreviewed",undefined].includes(t.status) ? "" : esc(t.status);
+  const facts = [fixes ? `<b>${fixLabel(fixes)}</b>` : "", status, undo ? "" : +Number(t.seconds).toFixed(2)+"s",
+    Math.round(t.seconds*p.delivery.fps) !== s.frames ? "<b>Timing differs</b>" : ""].filter(Boolean).join(" · ");
+  return `<div class="verdict" role="group" aria-label="Decision on ${id}">${invalid ? "" : `<div class="verdict-choices">${film}${reject}</div>`}
+    <button type="button" data-a="fix" class="add-fix" data-media-required disabled>+ Request fix</button>
+    <span class="take-facts">${facts}</span>${undo}</div>`;
 }
 function validTake(s, take) {
   return !!s && typeof take === "string" && !!context(p, s.id, take);
@@ -788,33 +827,73 @@ function context(project, shot, take) {
       s.takes.filter(t => t.id === take).length !== 1)) return null;
   return s;
 }
-function feedbackGroups(shot, compact = false, take = undefined) {
-  const work = (p.feedback || []).filter(x => (shot === undefined || x.shot === shot) && (take === undefined || x.take === take));
-  const notes = p.shots.filter(s => shot === undefined || s.id === shot)
-    .flatMap(s => s.notes.filter(n => take === undefined || (n.take ?? null) === take).map(n => ({...n, shot: s.id})));
-  const groups = [["Open", work.filter(x => x.state === "open")],
-    ["Deferred", work.filter(x => x.state === "deferred")],
-    ["Resolved", work.filter(x => x.state === "resolved")], ["Observations", notes]];
-  if (compact && groups.every(([, items]) => !items.length)) return "<p>No feedback yet.</p>";
-  return groups.filter(([, items]) => !compact || items.length).map(([label, items]) => '<section class="feedback-group"><h3>' + label +
-    "</h3>" + (items.length ? items.map(item => {
-      const available = context(p, item.shot, item.take);
-      const attrs = ' data-shot="' + esc(JSON.stringify(item.shot)) + '"' +
-        (item.take != null ? ' data-take="' + esc(JSON.stringify(item.take)) + '"' : "");
-      const blocked = item.kind === "flag" && item.state === "resolved" && work.some(x =>
-        x.kind === "flag" && x.state !== "resolved" && x.shot === item.shot && x.take === item.take);
-      const actions = {open: ["defer", "resolve"], deferred: ["resolve", "reopen"], resolved: blocked ? [] : ["reopen"]};
-      return '<article class="feedback-item"><small>Shot ' + esc(identityLabel(item.shot)) +
-        (item.take == null ? " · Shot context" : " · Take " + esc(identityLabel(item.take))) +
-        (item.state ? " · " + (item.kind === "flag" ? "Flag" : "Correction") + " · " + esc(item.state) : "") + '</small><p>' + esc(item.text) + '</p><div class="row">' +
-        (available ? '<button data-a="feedback-context"' + attrs + '>Open in Shots</button>' : '<small>Context unavailable</small>') +
-        (actions[item.state] || []).map(action => '<button data-a="feedback-' + action +
-          '" data-item="' + item.id + '"' + (writesBlocked() ? " disabled" : "") + '>' +
-          action[0].toUpperCase() + action.slice(1) + '</button>').join("") + '</div></article>';
-    }).join("") : '<p class="muted">None</p>') + "</section>").join("");
+const isClosed = item => ["resolved","discarded"].includes(item.state);
+const newestFirst = (a,b) => b.id - a.id;
+const openFixes = (shot,take) => p.feedback.filter(x => x.shot === shot && x.take === take && !isClosed(x)).length;
+const fixLabel = n => n > 1 ? n + " fixes requested" : "Fix requested";
+// Requests closed here stay in place with Undo until the filmmaker leaves this take or page.
+function keepClosedInPlace() {
+  const place = JSON.stringify(tab === 0 && expanded && mode === "Take" ? [pid,current()?.id,tid] : [pid,"tab" + tab]);
+  if (closedHere.place !== place) closedHere = {place, ids: new Set()};
+}
+const isListed = item => !isClosed(item) || closedHere.ids.has(item.id);
+function noteRow(item) {
+  if (!item.state) return `<article class="note-row"><p><span>${esc(item.text)}</span></p></article>`;
+  const text = item.kind === "flag" ? "Marked needs work, no details" : esc(item.text);
+  const blocked = isClosed(item) && item.kind === "flag" && p.feedback.some(x => x.kind === "flag" &&
+    !isClosed(x) && x.shot === item.shot && x.take === item.take);
+  const act = (action,label,main = "") => `<button type="button" class="note-act${main}" data-a="feedback-${action}" data-item="${item.id}" aria-label="${label}: ${text}"${writesBlocked() ? " disabled" : ""}>${label}</button>`;
+  const actions = !isClosed(item) ? act("discard","Discard") + act("resolve","Mark fixed"," main") :
+    blocked ? "" : act("reopen",closedHere.ids.has(item.id) ? "Undo" : "Reopen"," main");
+  const label = {resolved: "✓ Fixed", discarded: "Discarded"}[item.state] ?? "To fix";
+  return `<article class="note-row ${isClosed(item) ? "closed " + item.state : ""}" data-stable="feedback-${item.id}"><p><small class="note-kind">${label}</small><span>${text}</span></p>${actions}</article>`;
+}
+function closedLine(items, rows, id) {
+  if (!items.length) return "";
+  const count = (state,label) => { const n = items.filter(x => x.state === state).length; return n ? n + " " + label : ""; };
+  return `<details class="closed-notes" id="${id}"><summary>${[count("resolved","fixed"),count("discarded","discarded")].filter(Boolean).join(" · ")}</summary>${rows}</details>`;
+}
+function noteList(s, take) {
+  const work = p.feedback.filter(x => x.shot === s.id && x.take === take).sort(newestFirst);
+  const closed = work.filter(x => !isListed(x));
+  const notes = s.notes.filter(n => (n.take ?? null) === take).map(({text}) => ({text})).reverse();
+  return ([...work.filter(isListed),...notes].map(noteRow).join("") ||
+    (closed.length ? "" : `<p class="no-notes">${take === null ? "No shot notes." : "No notes on this take yet."}</p>`)) +
+    closedLine(closed,closed.map(noteRow).join(""),"closed-take");
+}
+function feedbackGroups(section, items) {
+  const groups = new Map();
+  for (const item of items) {
+    const key = JSON.stringify([item.shot,item.take ?? null]);
+    if (!groups.has(key)) groups.set(key,[]);
+    groups.get(key).push(item);
+  }
+  // Shot order, then take order. Whole-shot and unavailable targets follow the takes.
+  const last = n => n < 0 ? Infinity : n;
+  const order = ([key]) => {
+    const [shot,take] = JSON.parse(key), at = p.shots.findIndex(s => s.id === shot);
+    return [last(at),last((p.shots[at]?.takes ?? []).findIndex(t => t.id === take))];
+  };
+  return [...groups].map(group => [order(group),group]).sort(([a],[b]) => a[0] === b[0] ? (a[1] === b[1] ? 0 : a[1] - b[1]) : a[0] - b[0])
+    .map(([,[key,rows]]) => {
+      const [shot,take] = JSON.parse(key), s = context(p,shot,null), target = context(p,shot,take);
+      const t = target && take !== null ? find(s.takes,take) : null, picture = t ? t.poster : target?.storyboard;
+      const inner = `${picture ? `<img alt="" src="${esc(picture)}">` : '<span class="no-poster">No poster</span>'}<span><strong>${esc(identityLabel(shot))}</strong> ${esc(s?.title)}<small>${take === null ? "Whole shot" : esc(identityLabel(take))}${
+        !target ? " · Unavailable" : t && selectedTake(s) === t ? ' <em>✓ In film</em>' : t ? " · Not in film" : ""}</small></span>`;
+      return `<section class="fb-group" data-stable="${section}-${esc(key)}">${target ? `<button type="button" class="fb-shot" data-a="feedback-context" data-shot="${esc(JSON.stringify(shot))}"${
+        take === null ? "" : ` data-take="${esc(JSON.stringify(take))}"`} title="Open in Shots">${inner}</button>` : `<div class="fb-shot">${inner}</div>`}<div>${rows.map(noteRow).join("")}</div></section>`;
+    }).join("");
 }
 function feedback() {
-  return '<h2>Feedback</h2>' + feedbackGroups();
+  const work = [...p.feedback].sort(newestFirst), listed = work.filter(isListed), closed = work.filter(x => !isListed(x));
+  const inFilm = x => { const s = context(p,x.shot,x.take); return !!s && selectedTake(s)?.id === x.take; };
+  const count = items => items.filter(x => !isClosed(x)).length;
+  const film = listed.filter(inFilm), other = listed.filter(x => !inFilm(x));
+  const notes = p.shots.flatMap(s => s.notes.map(n => ({text: n.text, take: n.take, shot: s.id})).reverse());
+  return `<div class="fb"><h2>To fix <small>${count(film)}</small></h2>${feedbackGroups("film",film) || '<p class="no-notes">Nothing to fix in the current film.</p>'}
+    ${other.length ? `<details class="closed-notes" id="other-takes"><summary>${count(other)} on takes not in the film</summary>${feedbackGroups("other",other)}</details>` : ""}
+    ${closedLine(closed,feedbackGroups("closed",closed),"closed-all")}
+    <h2>Notes <small>${notes.length}</small></h2>${feedbackGroups("notes",notes) || '<p class="no-notes">No notes yet.</p>'}</div>`;
 }
 function identityLabel(id) {
   if (typeof id !== "string" || !id.trim()) return "[Missing ID]";
@@ -831,7 +910,7 @@ function filmIdentity(s) {
 }
 function orphanDrafts() {
   return [...drafts.values()].filter(d => d.project === pid && (!context(p,d.shot,d.id) || !find(context(p,d.shot,d.id)?.takes || [],d.id)?.path)).map(d =>
-    '<section data-stable="'+esc(draftKey(d.shot,d.id))+'"><h3>Unavailable draft target · '+esc(identityLabel(d.shot))+' · '+esc(identityLabel(d.id))+'</h3><p>Copy your text or discard this draft.</p><textarea readonly>\n'+esc(d.text)+'</textarea><button data-a="discard-orphan" data-key="'+esc(draftKey(d.shot,d.id))+'">Discard draft</button></section>').join("");
+    '<section data-stable="'+esc(draftKey(d.shot,d.id))+'"><h3>Unavailable draft target · '+esc(identityLabel(d.shot))+' · '+esc(identityLabel(d.id))+'</h3><p>'+(d.kind === "correction" ? "Fix request" : "Note")+'. Copy your text or discard this draft.</p><textarea readonly>\n'+esc(d.text)+'</textarea><button data-a="discard-orphan" data-key="'+esc(draftKey(d.shot,d.id))+'">Discard draft</button></section>').join("");
 }
 function draftKey(shot, take) { return JSON.stringify([pid, shot, take]); }
 function activeDraft() { return drafts.get(draftKey(current()?.id, tid)); }
@@ -850,19 +929,24 @@ function sameDecisions(s, draft) {
   };
   return equal(baseline.selected,draft.selected) && equal(baseline.reviews,draft.reviews);
 }
-function newDraft(s, id, text) {
-  return {project: pid, revision:p.revision, shot:s.id, id, text,
+// A draft keeps its kind. Before any text exists, fixTarget holds the take being asked about.
+function draftKind() {
+  return activeDraft()?.kind ?? (fixTarget === draftKey(current()?.id,tid) ? "correction" : "note");
+}
+function newDraft(s, id, text, kind) {
+  return {project: pid, revision:p.revision, shot:s.id, id, text, kind,
     notes:s.notes.map(n => ({...n})), ...decisionBaseline(s)};
 }
 function inlineFeedback(s,t) {
   const draft = activeDraft(), stale = draft && (draft.revision !== p.revision || draft.error || draft.reread !== undefined);
-  return `<form id="feedback-editor"><label for="feedback-text">Notes on ${esc(identityLabel(t.id))}</label>
-    <div id="feedback-composer" ${draft ? "" : "hidden"}><div class="note-entry"><textarea id="feedback-text" name="note" rows="1" maxlength="4000" placeholder="Write a note…">${esc(draft?.text || "")}</textarea>
-    <div class="note-buttons"><button id="feedback-submit" value="note" disabled>Save note</button><button id="feedback-correction" value="correction" disabled>Request correction</button></div></div></div>
+  const id = esc(identityLabel(t.id)), fixing = draftKind() === "correction";
+  return `<form id="feedback-editor"><label class="sr" for="feedback-text">${fixing ? "What needs fixing on" : "Note on"} ${id}</label>
+    <div id="feedback-composer" ${draft ? "" : "hidden"}><div class="note-entry"><textarea id="feedback-text" name="note" rows="1" maxlength="4000" placeholder="${fixing ? "What needs fixing on" : "Note on"} ${id}${fixing ? "?" : "…"}">${esc(draft?.text || "")}</textarea>
+    <button type="button" data-a="discard-draft" title="Discard draft" aria-label="Discard draft" ${draft ? "" : "hidden"}>×</button></div></div>
+    <div class="note-buttons" ${draft || fixing ? "" : "hidden"}><button type="button" data-a="fix-cancel" ${fixing ? "" : "hidden"}>Cancel</button><button id="feedback-submit" value="${fixing ? "correction" : "note"}" disabled>${fixing ? "Save fix request" : "Save note"}</button></div>
     ${stale ? '<p role="alert">'+esc(draft.error || "Draft is out of date.")+' Reread and compare the latest take, decisions and feedback before continuing.</p>'+
       btn("reload","Reread project")+(draft.reread === p.revision ? '<button type="button" data-a="continue-draft" data-media-required disabled>Continue on this take</button>' : "") : ""}
-    <button type="button" data-a="discard-draft" ${draft ? "" : "hidden"}>Discard draft</button>
-    </form>${feedbackGroups(s.id,true,t.id)}`;
+    </form>`;
 }
 function updateMediaControls() {
   const playable = expanded && current() && mode === "Take" && mediaReady && validTake(current(),tid);
@@ -872,11 +956,30 @@ function updateMediaControls() {
   const discard = $('[data-a="discard-draft"]');
   if (discard) discard.hidden = !draft;
   for (const el of document.querySelectorAll("[data-media-required]")) el.disabled = !playable || writesBlocked() || outdatedMedia || saving;
-  for (const id of ["#feedback-submit","#feedback-correction"]) {
-    const el = $(id);
-    if (el) el.disabled = !playable || writesBlocked() || outdatedMedia || !draft || !creativeNonblank.test(draft.text) ||
-      draft.revision !== p.revision || !!draft.error || draft.reread !== undefined;
-  }
+  const submit = $("#feedback-submit");
+  if (submit) submit.disabled = !playable || writesBlocked() || outdatedMedia || !draft || !creativeNonblank.test(draft.text) ||
+    draft.revision !== p.revision || !!draft.error || draft.reread !== undefined;
+  syncComposer();
+}
+function syncComposer() {
+  const field = $("#feedback-text"), form = field?.closest?.("form");
+  if (!form) return;
+  const draft = activeDraft(), fixing = draftKind() === "correction", id = identityLabel(tid);
+  form.classList.toggle("fixing",fixing);
+  form.querySelector("label").textContent = (fixing ? "What needs fixing on " : "Note on ") + id;
+  field.placeholder = fixing ? "What needs fixing on " + id + "?" : "Note on " + id + "…";
+  form.querySelector(".note-buttons").hidden = !draft && !fixing;
+  form.querySelector('[data-a="fix-cancel"]').hidden = !fixing;
+  const submit = form.querySelector("#feedback-submit");
+  submit.value = fixing ? "correction" : "note";
+  submit.textContent = fixing ? "Save fix request" : "Save note";
+  field.style.height = "auto";
+  field.style.height = Math.min(106,Math.max(38,field.scrollHeight)) + "px";
+}
+// Offer More only when the two-line direction is cut off.
+function fitDirection() {
+  const text = $("#shot-direction"), more = $('[data-a="direction"]');
+  if (text && more) more.hidden = !directionOpen && !(text.scrollHeight > text.clientHeight + 1);
 }
 function screening() {
   const f = find(p.exports, film),
@@ -1315,7 +1418,7 @@ function modal(op) {
     `<label>${label}<textarea name="${name}" rows="5">${esc(value)}</textarea></label>`;
   $("dialog").innerHTML =
     `<form id="${op}"><h2>${{ new: "New project", edit: "Edit shot", add: "New shot", brief: "Edit brief" }[op]}</h2>
- ${op === "new" ? input("title", "Title") + input("project", "Folder ID · lowercase, hyphens allowed") + input("fps", "Frames per second", 24, "number") + input("seconds", "Target seconds", 60, "number") + area("brief", "Brief", "") : input("title", "Shot title", s?.title) + input("frames", "Frames at " + p.delivery.fps + " fps", s?.frames || 3 * p.delivery.fps, "number") + area("direction", "Action and camera", s?.direction)}
+ ${op === "new" ? input("title", "Title") + input("project", "Folder ID · lowercase, hyphens allowed") + input("fps", "Frames per second", 24, "number") + input("seconds", "Target seconds", 60, "number") + area("brief", "Brief", "") : input("title", "Shot title", s?.title) + input("frames", "Frames at " + p.delivery.fps + " fps", s?.frames || 3 * p.delivery.fps, "number") + area("direction", "Shot direction · action and camera", s?.direction)}
  <p id="shot-form-status" role="status"></p><div class="row spread"><button type="button" data-a="cancel">Cancel</button><button class="gold">Save</button></div></form>`;
   const originals = op === "edit" ? { title: s.title, direction: s.direction } : {};
   initialEditor = Object.fromEntries(
@@ -1350,13 +1453,13 @@ document.onclick = async (e) => {
     return;
   }
   if (a === "discard-draft") {
-    if (confirm("Discard this draft?")) { drafts.delete(draftKey(current().id,tid)); const text = $("#feedback-text"); if (text) text.value = ""; render(); }
+    if (confirm("Discard this draft?")) { drafts.delete(draftKey(current().id,tid)); fixTarget = null; const text = $("#feedback-text"); if (text) text.value = ""; render(); }
     return;
   }
   if (a === "continue-draft") {
     const draft = activeDraft();
     if (!writesBlocked() && !outdatedMedia && draft?.reread === p.revision && mediaReady && validTake(current(),tid)) {
-      drafts.set(draftKey(current().id,tid),newDraft(current(),tid,draft.text)); render(true);
+      drafts.set(draftKey(current().id,tid),newDraft(current(),tid,draft.text,draft.kind)); render(true);
     }
     return;
   }
@@ -1413,20 +1516,21 @@ document.onclick = async (e) => {
   if (a.startsWith("section-")) return sectionModal(a.slice(8));
   if (["new", "edit", "add"].includes(a)) return modal(a);
   if (a === "browse-prev" || a === "browse-next") return browseQuestion(a === "browse-prev" ? -1 : 1);
-  if (a === "preview" || a === "chosen") {
+  if (a === "direction") { directionOpen = !directionOpen; return render(true); }
+  if (a === "preview") {
     if (!expanded || !current()) return;
     const s = current();
     const raw = e.target.closest("[data-a]").dataset.take;
-    const target = a === "chosen" ? selectedTake(s)?.id : raw ? JSON.parse(raw) : null;
+    const target = raw ? JSON.parse(raw) : null;
     if (typeof target !== "string" || !context(p, s.id, target)) return notify("Take target is missing or ambiguous.");
     outdatedMedia = false;
     newTakes.delete(takeKey(s.id,target));
-    tid = target; mode = "Take"; moreOpen = false; setPreference(s,mode);
+    tid = target; mode = "Take";
+    if (selectedTake(s)) setPreference(s,mode);
     render();
     $('.take-card[aria-pressed="true"]')?.focus?.({preventScroll: true});
     return;
   }
-  if (a === "more") { if (outdatedMedia) return; moreOpen = !moreOpen; return render(); }
   if (pickerOps.includes(a)) {
     if (a === "undo") {
       if (!current() || !undoEdit || undoEdit.shot !== current()?.id || undoEdit.revision !== p.revision) return;
@@ -1442,7 +1546,7 @@ document.onclick = async (e) => {
     const s = context(p, shot, take);
     if (!s) return;
     if (tab !== 0 || current() !== s) clearUndo();
-    moreOpen = false;
+    directionOpen = false;
     outdatedMedia = false;
     tab = 0;
     index = p.shots.indexOf(s); expanded = true; unavailableShot = undefined;
@@ -1452,6 +1556,17 @@ document.onclick = async (e) => {
     if (mode === "Take") newTakes.delete(takeKey(s.id,tid));
     render();
     revealTile();
+    if (historyOpen) $(".shot-history")?.scrollIntoView?.({block:"nearest"});
+    return;
+  }
+  if (a === "fix" || a === "fix-cancel") {
+    if (!expanded || !current() || mode !== "Take" || !validTake(current(),tid)) return;
+    if (a === "fix" && (!mediaReady || writesBlocked() || outdatedMedia)) return;
+    const draft = activeDraft(), kind = a === "fix" ? "correction" : "note";
+    if (draft) draft.kind = kind;
+    fixTarget = a === "fix" ? draftKey(current().id,tid) : null;
+    updateMediaControls();
+    $("#feedback-text")?.focus?.({preventScroll:true});
     return;
   }
   if (a.startsWith("feedback-")) return save("feedbackTransition", {
@@ -1461,7 +1576,6 @@ document.onclick = async (e) => {
     const next = +a.slice(3);
     if (tab === 2 && next !== tab) questionIndex = 0;
     if (tab !== next) { outdatedMedia = false; clearUndo(); if (next === 0) expanded = false; }
-    moreOpen = false;
     tab = next;
   }
   else if (a === "collapse") return collapse();
@@ -1469,12 +1583,12 @@ document.onclick = async (e) => {
     outdatedMedia = false;
     preset = a.slice(7);
     if (expanded && current()) followSource(current());
-    moreOpen = false; render(); if (expanded) revealTile(); return;
+    render(); if (expanded) revealTile(); return;
   }
   else if (a === "inspect-takes") {
     outdatedMedia = false;
     tid = selectedTake(current())?.id ?? current().takes.at(-1)?.id;
-    mode = "Take"; moreOpen = false;
+    mode = "Take";
     newTakes.delete(takeKey(current().id,tid));
   }
   else if (a.startsWith("jump")) return jump(+a.slice(4),true);
@@ -1482,17 +1596,13 @@ document.onclick = async (e) => {
     return jump(
       Math.max(0, Math.min(p.shots.length - 1, index + (a === "next" ? 1 : -1))),
     );
-  else if (sourceModes.includes(a)) {
+  else if (["Storyboard","Previs"].includes(a)) {
+    if (!expanded || !current()) return;
     outdatedMedia = false;
-    if (a === "Take" && tid === undefined) tid = selectedTake(current())?.id ?? current().takes.at(-1)?.id;
-    mode = a; setPreference(current(),a); moreOpen = false;
-    if (mode === "Take") newTakes.delete(takeKey(current().id,tid));
+    mode = a; setPreference(current(),a);
   }
-  else if (["select", "mix", "export"].includes(a))
-    return !outdatedMedia && save(a, { id: a === "mix" ? mix : a === "export" ? film : tid });
-  else if (!outdatedMedia && expanded && current() && mode === "Take" && validTake(current(), tid) &&
-      (current().selected == null || selectedTake(current())))
-    return save("review", { id: tid, status: a }).catch(err => notify(err.message));
+  else if (["mix", "export"].includes(a))
+    return !outdatedMedia && save(a, { id: a === "mix" ? mix : film });
   render();
 };
 document.onchange = (e) => {
@@ -1508,7 +1618,7 @@ document.onchange = (e) => {
       if (grid) grid.scrollTop = gridScroll;
     };
     setPreference(p.shots[i],v);
-    if (expanded && index === i) { outdatedMedia = false; mode = v; if (v==="Take" && tid===undefined) tid = selectedTake(current())?.id; moreOpen = false; }
+    if (expanded && index === i) { outdatedMedia = false; mode = v; if (v === "Take" && !validTake(current(),tid)) followSource(current()); }
     if (expanded && index !== i) {
       const oldGrid = $("#shot-list");
       if (oldGrid) {
@@ -1565,7 +1675,7 @@ document.onsubmit = async (e) => {
       if (outdatedMedia || !mediaReady || mode !== "Take" || draft?.revision !== p.revision || draft?.error || draft?.reread !== undefined) return;
       const note = d.note.replace(/^[\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/g, "");
       if (!draft || !note || [...note].length > 4000) throw Error("Enter feedback text (up to 4000 characters).");
-      const op = e.submitter?.value === "correction" ? "correction" : "note";
+      const op = draft.kind;
       if (op === "correction" && draft.id === null) throw Error("Correction requires a take target.");
       if (!await save(op, {note, shot: draft.shot, id: draft.id}, draft)) return;
       }
@@ -1588,9 +1698,10 @@ document.onsubmit = async (e) => {
 document.oninput = (e) => {
   if (e.target.id === "feedback-text" && !saving) {
     const key = draftKey(current().id,tid);
-    const draft = activeDraft() || newDraft(current(),tid,e.target.value);
+    const kind = draftKind(), draft = activeDraft() || newDraft(current(),tid,e.target.value,kind);
     draft.text = e.target.value;
-    if (draft.text) drafts.set(key,draft); else drafts.delete(key);
+    if (draft.text) drafts.set(key,draft);
+    else { drafts.delete(key); fixTarget = kind === "correction" ? key : null; }
     updateMediaControls();
     return;
   }
@@ -1604,8 +1715,6 @@ $("dialog").oncancel = (e) => {
 document.onkeydown = e => {
   if (saving || loading || tab !== 0 || !expanded || e.altKey || e.ctrlKey || e.shiftKey || e.metaKey || $("dialog").open) return;
   if (e.target.closest?.("input,textarea,select,video,audio,[contenteditable],dialog")) return;
-  if (e.key === "Escape" && moreOpen) { e.preventDefault(); moreOpen=false; render(); return; }
-  if (e.target.closest?.(".take-menu")) return;
   if (e.key === "Escape") { e.preventDefault(); collapse(); }
   else if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); jump(index+(e.key==="ArrowRight"?1:-1)); }
 };
@@ -1617,6 +1726,7 @@ window.onbeforeunload = (e) => {
 };
 window.onunhandledrejection = (e) => notify(e.reason.message);
 load();
+window.addEventListener?.("resize", () => { if (p && tab === 0) fitDirection(); });
 if (document.addEventListener) {
   document.addEventListener("visibilitychange", () => { if (!document.hidden) scheduleUpdate(0); });
   window.addEventListener("online", () => scheduleUpdate(0));
