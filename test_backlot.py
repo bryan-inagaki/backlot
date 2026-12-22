@@ -133,6 +133,9 @@ vm.runInContext(source,ctx);
       answerWith({...trusted,revision:trusted.revision+1,shots:[{frames:1,takes:[],notes:[]}]});
       await checkUpdates();
       if(!updateBlocked || p!==trusted) throw Error("invalid snapshot accepted");
+      answerWith({...trusted,revision:trusted.revision+1,feedback:undefined});
+      await checkUpdates();
+      if(!updateBlocked || p!==trusted) throw Error("incomplete feedback snapshot accepted");
       const invalidMedia={...trusted,revision:trusted.revision+1,
         exports:[{id:{forged:true},label:"Bad",status:"approved",path:null}]};
       answerWith(invalidMedia);
@@ -150,6 +153,14 @@ vm.runInContext(source,ctx);
       answerWith(trusted);
       await checkUpdates();
       if(updateBlocked || p!==trusted) throw Error("valid equal revision failed recovery");
+      answerWith({...trusted,revision:trusted.revision-1});
+      await load("test");
+      if(!updateBlocked || p!==trusted) throw Error("explicit regressed load did not suspend writes");
+      answerWith(trusted); await checkUpdates();
+      answerWith({...trusted,revision:trusted.revision+1,references:[{label:"Bad",path:"/private.jpg"}]});
+      await load("test");
+      if(!updateBlocked || p!==trusted) throw Error("unblocked explicit reload accepted invalid media");
+      answerWith(trusted); await checkUpdates();
       reviewReloadRequired=true;
       answerWith("offline");
       await checkUpdates();
@@ -168,6 +179,14 @@ vm.runInContext(source,ctx);
       reviewReloadRequired=false;
       tab=1;
       const path1="/media/test/"+"a".repeat(64),path2="/media/test/"+"b".repeat(64);
+      film=undefined;mix="";
+      answerWith({...p,revision:p.revision+1,audio:{...p.audio,mixes:[{id:"mix",label:"First mix",path:path1}]}});
+      await checkUpdates();
+      if(updateBlocked || mix || !screening().includes("Choose a mix") || screening().includes('id="sound"'))
+        throw Error("first arrival automatically selected mix");
+      answerWith({...p,revision:p.revision+1,exports:[{id:"film",label:"Legacy export",status:"approved",path:path1,mix:""}]});
+      await checkUpdates();
+      if(updateBlocked || p.exports[0].mix!=="") throw Error("empty optional export mix rejected");
       const stems=[{id:"changed",label:"Music",path:path1},{label:"Legacy stem",path:path1}];
       p={...p,audio:{...p.audio,stems}};
       screeningStems=new Map(stemEntries(stems));
@@ -198,6 +217,25 @@ vm.runInContext(source,ctx);
       $("#feedback-text").value="discard me";
       await document.onclick({target:{closest:()=>({dataset:{a:"discard-draft"}})}});
       if(activeDraft() || $("#feedback-text").value) throw Error("discard retained outdated draft text");
+      outdatedMedia=false;
+      const previous=p;
+      const more={...current(),takes:[...current().takes,{id:"second",seconds:1,path:path2}]};
+      answerWith({...p,revision:p.revision+1,shots:[more]});
+      await load("test");
+      if(updateBlocked || p===previous || !newTakes.has(takeKey("s","second")))
+        throw Error("explicit same-project load missed unseen take or legacy absent review status");
+      answerWith({...p,revision:p.revision+1,shots:[{...current(),takes:[...current().takes,{id:"third",seconds:1,status:"legacy-review",path:path2}]}]});
+      await checkUpdates();
+      if(updateBlocked || current().takes.at(-1).status!=="legacy-review")
+        throw Error("legacy unknown take review state blocked automatic update");
+      const firstOrphan=newDraft(current(),"gone-a","first retained wording");
+      const secondOrphan=newDraft(current(),"gone-b","second retained wording");
+      drafts.set(draftKey("s","gone-a"),firstOrphan); drafts.set(draftKey("s","gone-b"),secondOrphan);
+      const orphans=orphanDrafts();
+      if(!orphans.includes('data-stable="'+esc(draftKey("s","gone-a"))+'"') ||
+         !orphans.includes('data-stable="'+esc(draftKey("s","gone-b"))+'"'))
+        throw Error("orphan draft sections lack exact stable target identities");
+
 
     })()
   `,ctx);
@@ -547,7 +585,7 @@ vm.runInContext(source,ctx);
 const fs = require("node:fs"), vm = require("node:vm");
 const project = JSON.parse(fs.readFileSync(0, "utf8"));
 const nodes = new Map(), requests = [], reads = [];
-for (const take of project.shots[1].takes) take.path = "/fixture.mp4";
+for (const take of project.shots[1].takes) take.path = "/media/test/"+"a".repeat(64);
 let player, mediaReplacement;
 const sourceControls = new Map();
 function rebuildSourceControls(html) {
@@ -680,6 +718,17 @@ vm.runInContext("patchChildren = (parent, replacement) => { parent.html = replac
       const click = dataset => document.onclick({target:{closest:() => ({dataset})}});
       if (expanded || preset !== "Mix" || !$("main").innerHTML.includes("shot-grid") ||
           $("main").innerHTML.includes('id="shot-video"')) throw Error("Initial grid was expanded");
+      const originalPatch=patchChildren;
+      let restoredFocus=false;
+      const movedControl={isConnected:true,focus(options) {
+        restoredFocus=options.preventScroll;document.activeElement=this;
+      }};
+      document.activeElement=movedControl;
+      patchChildren=(parent,replacement)=>{originalPatch(parent,replacement);document.activeElement=null;};
+      render(true);
+      patchChildren=originalPatch;
+      if(!restoredFocus || document.activeElement!==movedControl)
+        throw Error("in-place render lost focus when a control moved");
       const openingRevision = p.revision;
       await click({a:"jump1"});
       if (!expanded || tid !== "a") throw Error("Default film pick unavailable");
@@ -996,21 +1045,21 @@ vm.runInContext("patchChildren = (parent, replacement) => { parent.html = replac
       await click({a:"tab0"});
       if (tid!=="solo" || !$("main").innerHTML.includes("Take context unavailable")) throw Error("Vanished preview silently retargeted");
       await click({a:"reload"});
-      project.shots.push({...single,id:"empty",takes:[],selected:null,storyboard:"/board.jpg"});
+      project.shots.push({...single,id:"empty",takes:[],selected:null,storyboard:"/media/test/"+"b".repeat(64)});
       project.revision++;
       await click({a:"reload"});
       await click({a:"jump1"});
       if (tid!==undefined || mode!=="Storyboard") throw Error("Empty shot remembers another take");
-      project.shots[1].takes=[{id:"first",status:"unreviewed",path:"/first.mp4",seconds:1}];
+      project.shots[1].takes=[{id:"first",status:"unreviewed",path:"/media/test/"+"c".repeat(64),seconds:1}];
       project.revision++;
       await click({a:"reload"});
       if (mode!=="Storyboard") throw Error("Attachment changed reference view");
       await click({a:"Take"});
       if (tid!=="first" || !$("main").innerHTML.includes("Notes on first") || !currentPlayer()) throw Error("First attached take unreachable");
       project.shots[1].takes=[
-        {id:"duplicate",status:"approved",path:"/wrong.mp4",seconds:1},
-        {id:"unique",status:"approved",path:"/right.mp4",seconds:1},
-        {id:"duplicate",status:"unreviewed",path:"/duplicate.mp4",seconds:1}];
+        {id:"duplicate",status:"approved",path:"/media/test/"+"d".repeat(64),seconds:1},
+        {id:"unique",status:"approved",path:"/media/test/"+"e".repeat(64),seconds:1},
+        {id:"duplicate",status:"unreviewed",path:"/media/test/"+"f".repeat(64),seconds:1}];
       project.revision++;
       await click({a:"reload"});
       await click({a:"jump0"});
@@ -1018,11 +1067,11 @@ vm.runInContext("patchChildren = (parent, replacement) => { parent.html = replac
       await click({a:"inspect-takes"});
       if (tid!=="duplicate" || currentPlayer() || !$("main").innerHTML.includes("Take context unavailable")) throw Error("Ambiguous default displayed another take");
       await click({a:"preview",take:JSON.stringify("unique")});
-      if (!currentPlayer() || !$("main").innerHTML.includes("/right.mp4")) throw Error("Unique take unavailable");
+      if (!currentPlayer() || !$("main").innerHTML.includes("/media/test/"+"e".repeat(64))) throw Error("Unique take unavailable");
       for (const status of [undefined,"legacy-review"]) {
         project.shots[1].takes=[
-          {id:"legacy",status,path:"/legacy.mp4",seconds:1},
-          {id:"unique",status:"approved",path:"/right.mp4",seconds:1}];
+          {id:"legacy",status,path:"/media/test/"+"0".repeat(64),seconds:1},
+          {id:"unique",status:"approved",path:"/media/test/"+"e".repeat(64),seconds:1}];
         project.shots[1].selected="legacy";
         project.revision++;
         await click({a:"reload"});
@@ -1823,6 +1872,11 @@ vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
       await uncertain;
       if (saving || !editor.reloadRequired || fields.brief.value !== "recoverable")
         throw Error("timeout lost draft");
+      const recoveryMessage=status.textContent;
+      refreshEditor({...p,revision:p.revision+1,brief:"committed elsewhere"});
+      if(!editor.reloadRequired || fields.brief.value!=="recoverable" || status.textContent!==recoveryMessage)
+        throw Error("automatic update replaced uncertain save recovery");
+
       await document.onsubmit(event);
       await load("missing");
       if (!editor || fields.brief.value !== "recoverable") throw Error("failed reload lost draft");
@@ -1932,6 +1986,7 @@ let server = records[0], deadline, writes = [], reads = [], complete;
 const nodes = new Map(), dialog = {
   open: false, showModal() { this.open = true; }, close() { this.open = false; },
   querySelectorAll() { return []; },
+  createElement(){return {set innerHTML(html){this.content={html};}};},
 };
 const document = {
   querySelector(key) {
@@ -1939,6 +1994,7 @@ const document = {
     if (!nodes.has(key)) nodes.set(key, {});
     return nodes.get(key);
   }, querySelectorAll() { return []; },
+  createElement(){return {set innerHTML(html){this.content={html};}};},
 };
 const context = vm.createContext({
   document, window: {}, records, whitespaceCases, AbortController, TextEncoder,
@@ -1968,6 +2024,8 @@ const context = vm.createContext({
   clearTimeout() {},
 });
 vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
+// Model markup updates in the existing DOM-free fixture.
+vm.runInContext("patchChildren = (parent,replacement) => { parent.innerHTML = replacement.html; }", context);
 (async () => {
   await new Promise(resolve => setImmediate(resolve));
   await vm.runInContext(`
@@ -2059,6 +2117,7 @@ const document = {
     return nodes.get(key);
   },
   querySelectorAll() { return []; },
+  createElement(){return {set innerHTML(html){this.content={html};}};},
 };
 let deadline, writes = 0, hung = false, readingBody = false;
 const context = vm.createContext({
@@ -2079,6 +2138,8 @@ const context = vm.createContext({
   clearTimeout() {},
 });
 vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
+// Model markup updates in the existing DOM-free fixture.
+vm.runInContext("patchChildren = (parent,replacement) => { parent.innerHTML = replacement.html; }", context);
 (async () => {
   await new Promise(resolve => setImmediate(resolve));
   await vm.runInContext(`

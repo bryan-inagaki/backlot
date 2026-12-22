@@ -131,22 +131,19 @@ function validateUpdateMedia(snapshot) {
       !selection(snapshot.exports,snapshot.selectedExport) ||
       !selection(snapshot.audio.mixes,snapshot.audio.selectedMix) ||
       !snapshot.exports.every(x => ["approved","unreviewed","rejected","changes"].includes(x.status) &&
-        selection(snapshot.audio.mixes,x.mix)) ||
+        (x.mix === "" || selection(snapshot.audio.mixes,x.mix))) ||
       !snapshot.shots.every(shot => string(shot.title) && string(shot.direction) &&
         Number.isInteger(shot.frames) && shot.frames > 0 &&
         media(shot.storyboard) && media(shot.previs) &&
         shot.takes.every(take => media(take.path) && media(take.poster) &&
           Number.isFinite(take.seconds) && take.seconds >= 0 &&
-          ["approved","unreviewed","rejected","changes"].includes(take.status)) &&
+          (take.status === undefined || string(take.status))) &&
         shot.notes.every(note => string(note.text) && (note.take == null || string(note.take)))) ||
       !Object.values(snapshot.bumpers || {}).every(Number.isFinite)) {
     throw Error("Invalid project contents. Reload before editing.");
   }
 }
-function applyUpdate(snapshot) {
-  const before = p, oldShot = current(), question = availableQuestions()[questionIndex];
-  const oldSource = mode === "Take" ? find(oldShot?.takes || [],tid)?.path :
-    mode === "Previs" ? oldShot?.previs : oldShot?.storyboard;
+function markArrivals(before,snapshot) {
   let arrivals = 0;
   for (const shot of snapshot.shots) for (const take of shot.takes) {
     if (!context(before,shot.id,take.id) && context(snapshot,shot.id,take.id)) {
@@ -154,6 +151,13 @@ function applyUpdate(snapshot) {
     }
   }
   for (const key of newTakes) if (!context(snapshot,...JSON.parse(key))) newTakes.delete(key);
+  return arrivals;
+}
+function applyUpdate(snapshot) {
+  const before = p, oldShot = current(), question = availableQuestions()[questionIndex];
+  const oldSource = mode === "Take" ? find(oldShot?.takes || [],tid)?.path :
+    mode === "Previs" ? oldShot?.previs : oldShot?.storyboard;
+  const arrivals = markArrivals(before,snapshot);
   clearUndo(); moreOpen = false;
   if (reviewSession) {
     reviewSession = null; $("dialog").close();
@@ -275,13 +279,13 @@ function validateProject(project, expectedId) {
   }
   if (project.project !== expectedId) throw Error("Unexpected project identity. Reload before retrying.");
   validateReview(project);
-  if (project.feedback !== undefined && (!records(project.feedback) ||
+  if (!records(project.feedback) ||
       new Set(project.feedback.map(x => x.id)).size !== project.feedback.length ||
       !project.feedback.every(x => Number.isInteger(x.id) && x.id > 0 &&
         x.id === x.createdRevision && x.id <= project.revision &&
         ["open", "deferred", "resolved"].includes(x.state) &&
         ["correction", "flag"].includes(x.kind) && typeof x.text === "string" &&
-        creativeNonblank.test(x.text) && x.take != null && context(project, x.shot, x.take)))) {
+        creativeNonblank.test(x.text) && x.take != null && context(project, x.shot, x.take))) {
     throw Error("Invalid feedback response. Reload before editing.");
   }
 }
@@ -296,7 +300,7 @@ function installProject(project, newProject) {
       pid = newProject;
       if (newProject !== previous.pid) tab = p.shots.length ? 0 : 2;
       film = p.selectedExport || p.exports[0]?.id;
-      mix = p.audio.selectedMix || "";
+      mix = p.audio.selectedMix || (!film && p.audio.mixes[0]?.id) || "";
       tid = undefined;
       index = 0; expanded = false; preset = "Mix"; unavailableShot = undefined;
       readPreferences(); render();
@@ -431,10 +435,10 @@ async function load(id) {
   loading = true;
   $("main").inert = $("nav").inert = true;
   $("dialog").inert = true;
-  let list;
+  let list, next;
   try {
     list = await api("/projects");
-    const next = id || list[0]?.id;
+    next = id || list[0]?.id;
     if (reviewReloadRequired && next !== pid) {
       if (sequence !== loadSequence) return;
       // Resolve the affected project's uncertain decision before leaving it.
@@ -452,13 +456,14 @@ async function load(id) {
     const projectOptions = options(list, next, (x) => x.title);
     if (next) {
       if (next === pid && p) {
+        validateProject(project,next);
+        validateUpdateMedia(project);
         if (project.revision < p.revision) throw Error("Project revision regressed");
-        if (updateBlocked) {
-          validateProject(project,next);
-          validateUpdateMedia(project);
-        }
+        const previousProject = p;
         outdatedMedia = false;
         installProject(project);
+        const arrivals = markArrivals(previousProject,project);
+        if (arrivals) notify(arrivals === 1 ? "New take attached" : arrivals + " new takes attached");
         updateBlocked = false;
         reviewReloadRequired = false;
         for (const draft of drafts.values()) draft.reread = project.revision;
@@ -487,8 +492,10 @@ async function load(id) {
   } catch (err) {
     if (sequence !== loadSequence) return;
     if (p) {
+      const failedCurrentRead = (next ?? id) === pid;
+      if (failedCurrentRead) updateBlocked = true;
       $("#projects").value = pid;
-      render();
+      render(failedCurrentRead);
       notify("Could not load project. " + err.message);
     } else {
       if (list) $("#projects").innerHTML = options(list, id || list[0]?.id, x => x.title);
@@ -592,7 +599,14 @@ function render(inPlace = false) {
   if (inPlace) {
     const template = document.createElement("template");
     template.innerHTML = content;
+    const focused = document.activeElement;
+    const selection = typeof focused?.selectionStart === "number" ?
+      [focused.selectionStart,focused.selectionEnd,focused.selectionDirection] : null;
     patchChildren($("main"), template.content);
+    if (focused?.isConnected && document.activeElement !== focused) {
+      focused.focus({preventScroll:true});
+      if (selection) focused.setSelectionRange(...selection);
+    }
   } else $("main").innerHTML = content;
   if ($("#shot-list")) $("#shot-list").scrollTop = gridScroll;
   if (tab === 0) {
@@ -817,7 +831,7 @@ function filmIdentity(s) {
 }
 function orphanDrafts() {
   return [...drafts.values()].filter(d => d.project === pid && (!context(p,d.shot,d.id) || !find(context(p,d.shot,d.id)?.takes || [],d.id)?.path)).map(d =>
-    '<section><h3>Unavailable draft target · '+esc(identityLabel(d.shot))+' · '+esc(identityLabel(d.id))+'</h3><p>Copy your text or discard this draft.</p><textarea readonly>'+esc(d.text)+'</textarea><button data-a="discard-orphan" data-key="'+esc(draftKey(d.shot,d.id))+'">Discard draft</button></section>').join("");
+    '<section data-stable="'+esc(draftKey(d.shot,d.id))+'"><h3>Unavailable draft target · '+esc(identityLabel(d.shot))+' · '+esc(identityLabel(d.id))+'</h3><p>Copy your text or discard this draft.</p><textarea readonly>\n'+esc(d.text)+'</textarea><button data-a="discard-orphan" data-key="'+esc(draftKey(d.shot,d.id))+'">Discard draft</button></section>').join("");
 }
 function draftKey(shot, take) { return JSON.stringify([pid, shot, take]); }
 function activeDraft() { return drafts.get(draftKey(current()?.id, tid)); }
@@ -867,14 +881,13 @@ function updateMediaControls() {
 function screening() {
   const f = find(p.exports, film),
     a = p.audio;
-  if (!f && !mix && !outdatedMedia) mix = a.mixes[0]?.id;
   const m = find(a.mixes,mix);
   const latestStems = new Map(stemEntries(a.stems));
   return `<div class="grid"><div><div class="viewer" id="film-viewer">${f ? video(f.path) : "No film attached"}</div><p>Existing exports stay unchanged when you edit the shot list or choose a mix.</p></div><aside><b>PICTURE</b>
  ${p.exports.length ? `<select id="film" aria-label="Film">${!f ? '<option value="" selected disabled>Previous film unavailable</option>' : ""}${options(p.exports, film, (x) => x.id + " · " + x.label)}</select><p>${!f ? "Choose a film to inspect" : f.status === "rejected" ? "Rejected experiment · preview only" : p.selectedExport === film ? "✓ Selected film" : btn("export", "Select film")}</p>` : ""}
  <hr><b>SOUND</b>${
    (a.mixes.length || (outdatedMedia && mix))
-     ? `<select id="mix" aria-label="Mix">${mix && !m ? '<option value="" selected disabled>Previous mix unavailable</option>' : ""}${options([...(f ? [{ id: "", label: "Embedded film audio" }] : []), ...a.mixes], mix, (x) => x.id + " · " + x.label)}</select><p>${!mix ? "Using embedded audio" : !m ? "Previous mix unavailable" : mix === a.selectedMix ? "✓ Selected mix" : btn("mix", "Select mix", "gold")}</p>
+     ? `<select id="mix" aria-label="Mix">${mix && !m ? '<option value="'+esc(mix)+'" selected disabled>Previous mix unavailable</option>' : ""}${options([{ id: "", label: f ? "Embedded film audio" : "Choose a mix" }, ...a.mixes], mix, (x) => x.id + " · " + x.label)}</select><p>${!mix ? (f ? "Using embedded audio" : "No mix selected") : !m ? "Previous mix unavailable" : mix === a.selectedMix ? "✓ Selected mix" : btn("mix", "Select mix", "gold")}</p>
  ${m || (outdatedMedia && mix) ? '<audio id="sound" src="' + esc(m?.path) + '" ' + (f ? "" : "controls") + "></audio>" : ""}${f && mix ? "<p>Play the film to hear this mix. The player stays muted while the separate soundtrack plays.</p>" : ""}`
      : "<p>No mixes attached.</p>"
  }
@@ -1175,6 +1188,7 @@ function editorPatch() {
   return patch;
 }
 function refreshEditor(snapshot) {
+  if (editor.reloadRequired) return;
   const patch = editorPatch(), dirty = Object.keys(patch).length || composing || editor.stale;
   const compare = [];
   if (editor.id === "questions") {
@@ -1278,7 +1292,7 @@ async function submitSection() {
     session.reloadRequired = true;
     showEditorStatus(err.message + " The server may have saved the change. Copy your draft before reloading the project.");
     const status = $("#editor-status");
-    if (!status.querySelector("button")) {
+    if (!status.querySelector('[data-a="reload"]')) {
       const reload = document.createElement("button");
       reload.type = "button";
       reload.dataset.a = "reload";
