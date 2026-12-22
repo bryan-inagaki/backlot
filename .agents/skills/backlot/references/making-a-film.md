@@ -38,7 +38,7 @@ python3 backlot.py link night-race storyboard 01 projects/night-race/media/board
 
 Draw one 16:9 picture per shot with the built-in image tool, keeping the subject consistent across them. Look at every picture yourself before linking it.
 
-**Stop.** Shots page, Boards. Ask whether the story reads in order and whether any picture is wrong.
+**Stop.** Shots page, Boards. Suggest pressing **Play all**, which holds each picture for its planned length, so they can feel the timing before anything moves. Ask whether the story reads in order, whether any shot feels too long or short, and whether any picture is wrong.
 
 ## 3. Pre-vis
 
@@ -131,7 +131,7 @@ python3 backlot.py attach night-race 01 v1 projects/night-race/media/takes/01-v1
 
 8. Watch the take against its pre-vis yourself and list what does not match, or say that everything does.
 
-**Stop.** Shots page, the new take. They choose **Use in film** or **Request fix**. Then offer the next shot with its own price.
+**Stop.** Shots page, the new take. They choose **Use in film** or **Request fix**. Suggest **Play all** to see it among the other shots, with storyboards and pre-vis standing in for shots not made yet. Do not build a video just to preview the cut. Then offer the next shot with its own price.
 
 For HappyWan with a pre-vis clip, Summit Point used `alibaba/happy-wan/reference-to-video` with `prompt`, `reference_image_urls`, `reference_video_urls`, `resolution`, `aspect_ratio`, `duration` and `audio`. Confirm these against the current schema.
 
@@ -146,6 +146,6 @@ Before each local render state the length, resolution, sound and $0 cost, and wa
 
 To cut a shot that already has a take, leave it in the shot list and out of the joined film. Tell the filmmaker it stays in Backlot as a record. `check` will then report that shot and the length difference, which is expected.
 
-When every shot staying in the film has a chosen take, ask to join them and add whatever the saved sound plan still needs, such as music, and link the result with `link <slug> film final-v1 <path> --label "Final v1"`.
+When every shot staying in the film has a chosen take, have them watch **Play all** on the Shots page and settle the order, timing and sound. Then ask to join them and add whatever the saved sound plan still needs, such as music, and link the result with `link <slug> film final-v1 <path> --label "Final v1"`.
 
 **Stop.** Film & sound. Ask them to pick the final version in the PICTURE menu, watch it start to end and press **Select film** if they are happy. Then run `python3 backlot.py check <slug>` and explain anything it reports.

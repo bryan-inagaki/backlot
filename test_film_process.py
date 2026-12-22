@@ -169,6 +169,22 @@ globalThis.fetch=async(url,o={})=>{
 
 @unittest.skipUnless(shutil.which("node"), "Node is needed for the page script")
 class MixPlayback(unittest.TestCase):
+    def test_play_all_uses_what_each_shot_shows_for_its_planned_length(self):
+        app = (ROOT / "web/app.js").read_text()
+        body = app[app.index("function cutParts() {"):app.index("function openCut() {")]
+        script = """
+const assert=require('node:assert'), sourceLabels={Storyboard:'Storyboard',Previs:'Pre-vis',Take:'Film pick'};
+const identityLabel=x=>x, tileSource=s=>s.show, selectedTake=s=>s.takes.find(t=>t.id===s.selected);
+const shot=(id,frames,show,more)=>({id,title:id,frames,show,takes:[],selected:null,storyboard:'board'+id,previs:'previs'+id,...more});
+const p={delivery:{fps:24},shots:[shot('01',96,'Storyboard'),shot('02',72,'Previs'),
+  shot('03',120,'Take',{selected:'v2',takes:[{id:'v1',path:'a'},{id:'v2',path:'b'}]}),shot('04',24,'Take')]};
+""" + body + """
+assert.deepEqual(cutParts().map(x=>[x.id,x.start,x.length,x.src,x.label]),[
+  ['01',0,4,'board01','Storyboard'],['02',4,3,'previs02','Pre-vis'],['03',7,5,'b','Take v2'],['04',12,1,undefined,'No picture yet']]);
+"""
+        done = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
     def test_mix_starts_once_in_place_and_never_repeats(self):
         app = (ROOT / "web/app.js").read_text()
         body = app[app.index("let mixPlayer;"):app.index("document.addEventListener?.(")]

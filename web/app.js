@@ -647,7 +647,7 @@ function render(inPlace = false) {
   }
   if (tab === 3) bindTileMedia();
   $("header button[data-a=new]").disabled = writesBlocked();
-  if (tab !== 1) stopMix();
+  if (tab !== 1) { if (!cutOpen) stopMix(); }
   else if (!inPlace) sync();
 }
 function nodeKey(node) {
@@ -745,7 +745,7 @@ function shots() {
     return `<div class="shot-cell" data-stable="${esc(JSON.stringify(shot.id))}"><button class="shot-tile" data-a="jump${i}" aria-pressed="${expanded && index===i}" ${expanded && index===i ? 'aria-current="true"' : ""}><div class="tile-picture">${picture}${shot.takes.some(t => newTakes.has(takeKey(shot.id,t.id))) ? '<span class="new-badge">New</span>' : ""}${source === "Take" && choice && openFixes(shot.id,choice.id) ? `<span class="fix-badge">${fixLabel(openFixes(shot.id,choice.id))}</span>` : ""}</div><div class="tile-title"><strong>${esc(identityLabel(shot.id))}</strong> ${esc(shot.title)}</div>${shot.takes.length>1 ? `<small>${shot.takes.length} takes</small>` : ""}</button>
       ${preset==="Mix" && context(p,shot.id,null) ? `<select class="source-${source}" data-source-index="${i}" aria-label="Source for ${esc(identityLabel(shot.id))}">${sourceModes.map(m=>`<option value="${m}" ${source===m?"selected":""}>${esc(m===source ? label : sourceLabels[m])}</option>`).join("")}</select>` : `<span class="tile-source source-${source}">${esc(label)}</span>`}</div>`;
   }).join("");
-  const toolbar = `<div class="row spread shots-toolbar"><h2>Shot list</h2><div class="row presets">${[["Mix","My mix"],["Boards","Boards"],["Previs","Pre-vis"],["Take","Film picks"]].map(([id,label])=>`<button data-a="preset-${id}" aria-pressed="${preset===id}">${label}</button>`).join("")}</div>${btn("add","＋ Add shot")}</div>`;
+  const toolbar = `<div class="row spread shots-toolbar"><h2>Shot list</h2><div class="row presets">${[["Mix","My mix"],["Boards","Boards"],["Previs","Pre-vis"],["Take","Film picks"]].map(([id,label])=>`<button data-a="preset-${id}" aria-pressed="${preset===id}">${label}</button>`).join("")}</div><div class="row">${p.shots.length ? `<button type="button" data-a="play-cut" title="Play every shot in order, as shown below">▶ Play all</button>` : ""}${btn("add","＋ Add shot")}</div></div>`;
   const grid = `<div id="shot-list"><div class="shot-grid">${tiles}</div></div>`;
   const warning = preferenceStorageFailed ? '<small>Source preferences are available for this session only.</small>' : "";
   const wrap = detail => `<section class="unified-shots">${toolbar}${warning}${detail}${grid}</section>`;
@@ -790,6 +790,167 @@ function shots() {
     <div class="review-notes">${available ? inlineFeedback(s,t) : ""}<div class="note-list">${available ? noteList(s,t.id) : ""}
     ${historyOpen ? `<section class="shot-history"><h3>Shot history</h3>${noteList(s,null)}</section>` : ""}</div></div>
     </article></div>`);
+}
+// Plays every shot in order, using whatever the shot grid is showing. Nothing is rendered.
+let cutOpen = false;
+function cutParts() {
+  let start = 0;
+  return p.shots.map(s => {
+    const kind = tileSource(s), choice = selectedTake(s);
+    const src = kind === "Take" ? choice?.path : kind === "Storyboard" ? s.storyboard : s.previs;
+    const part = {id:s.id, title:s.title, kind, src, start, length:s.frames / p.delivery.fps,
+      label: !src ? "No picture yet" : kind === "Take" ? "Take " + identityLabel(choice.id) : sourceLabels[kind]};
+    start += part.length;
+    return part;
+  });
+}
+function openCut() {
+  if (cutOpen || !p?.shots.length) return;
+  $("#shot-video video")?.pause();
+  const parts = cutParts(), total = parts.at(-1).start + parts.at(-1).length;
+  const head = (p.bumpers?.head || 0) / p.delivery.fps, mixes = p.audio.mixes.filter(m => m.path);
+  const time = s => Math.floor(s / 60) + ":" + String(Math.floor(s % 60)).padStart(2,"0");
+  const box = document.createElement("dialog");
+  box.className = "cut";
+  box.setAttribute("aria-label","Play all shots");
+  box.innerHTML = `<div class="cut-screen"><video playsinline preload="auto"></video><video playsinline preload="auto"></video><img alt=""><p></p></div>
+    <div class="cut-strip">${parts.map(x => `<button type="button" title="${esc(identityLabel(x.id) + " " + x.title)}"><strong>${esc(identityLabel(x.id))}</strong><small>${esc(x.label)}</small><i></i></button>`).join("")}</div>
+    <div class="cut-bar"><button type="button" class="gold cut-play">Pause</button><b class="cut-title"></b><span class="cut-time"></span>
+    ${mixes.length ? `<select aria-label="Sound"><option value="">Sound from each take</option>${mixes.map(m => `<option value="${esc(m.id)}">${esc(m.label)}</option>`).join("")}</select>` : ""}
+    <button type="button" class="cut-close">Close</button></div>`;
+  document.body.append(box);
+  const find1 = q => box.querySelector(q), videos = [...box.querySelectorAll("video")], image = find1("img"),
+    card = find1("p"), strip = [...box.querySelectorAll(".cut-strip button")], loaded = new Map();
+  // The page's security policy blocks style attributes, so set widths here.
+  strip.forEach((b,n) => { b.style.flex = parts[n].length + " 1 0px"; });
+  let at = 0, now = -1, active, playing = false, held = 0, entered = 0, last = 0, frame, withMix = false;
+  const moving = part => part?.src && part.kind !== "Storyboard";
+  const prepare = (v,part) => {
+    if (loaded.get(v) === part) return;
+    loaded.set(v,part);
+    v.src = part.src;
+    v.load();
+  };
+  // The mix follows this clock exactly as it follows a film on the Film & sound page.
+  const film = {paused:true, seeking:false, ended:false, muted:false, playbackRate:1, get currentTime() { return head + at; }};
+  const run = v => v.play().catch(err => {
+    // Without a recent click Safari allows only silent video.
+    if (err.name === "NotAllowedError" && !v.muted) { v.muted = true; v.play().catch(() => {}); }
+  });
+  function show(i) {
+    const part = parts[i], local = at - part.start;
+    now = i;
+    active?.pause();
+    active = undefined;
+    if (moving(part)) {
+      active = videos.find(v => loaded.get(v) === part) || videos[0];
+      prepare(active,part);
+      if (Math.abs(active.currentTime - local) > 0.05) active.currentTime = local;
+      active.muted = withMix || part.kind !== "Take";
+      entered = active.currentTime;
+      if (playing) run(active);
+    }
+    for (const v of videos) v.hidden = v !== active;
+    image.hidden = !part.src || !!active;
+    if (!image.hidden) image.src = part.src;
+    card.hidden = !!part.src;
+    card.textContent = identityLabel(part.id) + " " + part.title;
+    const next = parts.slice(i + 1).find(moving);
+    if (next) prepare(videos.find(v => v !== active),next);
+    strip.forEach((b,n) => b.setAttribute("aria-current",n === i));
+    find1(".cut-title").textContent = identityLabel(part.id) + " " + part.title + " · " + part.label;
+  }
+  function paint() {
+    find1(".cut-time").textContent = time(at) + " / " + time(total);
+    find1(".cut-play").textContent = playing ? "Pause" : at >= total ? "Play again" : "Play";
+    strip.forEach((b,n) => { b.querySelector("i").style.width = Math.max(0,Math.min(1,(at - parts[n].start) / parts[n].length)) * 100 + "%"; });
+  }
+  function stop() {
+    playing = false;
+    film.paused = true;
+    active?.pause();
+    film.onpause?.();
+    paint();
+  }
+  function play() {
+    if (at >= total) { at = 0; show(0); }
+    playing = true;
+    film.paused = false;
+    last = performance.now();
+    if (active) run(active);
+    film.onplaying?.();
+    paint();
+  }
+  function go(seconds) {
+    at = Math.max(0,Math.min(total,seconds));
+    film.onseeking?.();
+    show(Math.max(0,parts.findLastIndex(x => x.start <= at + 1e-6)));
+    film.onseeked?.();
+    paint();
+  }
+  function tick(stamp) {
+    frame = requestAnimationFrame(tick);
+    const step = Math.min(0.25,Math.max(0,(stamp - last) / 1000));
+    last = stamp;
+    if (!playing) return;
+    // Wait for a video that is still loading, but never for one that is broken or shorter than its shot.
+    // Without a mix, also wait for its first frame to move so the end of the shot is not cut off.
+    const waiting = active && !active.error && !active.ended &&
+      (active.readyState < 3 || (!withMix && held < 1 && active.currentTime === entered)) &&
+      !(at - parts[now].start >= active.duration - 0.1);
+    if (waiting) {
+      held += step;
+      if (held > 0.15) film.onwaiting?.();
+      return;
+    }
+    if (held) { held = 0; film.onplaying?.(); }
+    at += step;
+    if (at >= total) { at = total; stop(); return; }
+    const i = parts.findLastIndex(x => x.start <= at + 1e-6);
+    if (i !== now) show(i);
+    paint();
+  }
+  const hide = () => { if (document.hidden) stop(); };
+  find1(".cut-play").onclick = find1(".cut-screen").onclick = () => playing ? stop() : play();
+  find1(".cut-close").onclick = () => box.close();
+  strip.forEach((b,n) => { b.onclick = () => { go(parts[n].start); if (!playing) play(); }; });
+  if (mixes.length) find1("select").onchange = e => {
+    const chosen = find(mixes,e.target.value);
+    withMix = !!chosen;
+    stopMix();
+    if (chosen) sync(film,chosen.path);
+    if (active) active.muted = withMix || parts[now].kind !== "Take";
+  };
+  box.onkeydown = e => {
+    if (e.target.closest("select")) return;
+    if (e.key === " ") { e.preventDefault(); playing ? stop() : play(); }
+    else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      e.preventDefault();
+      const i = now + (e.key === "ArrowRight" ? 1 : -1);
+      if (parts[i]) go(parts[i].start);
+    }
+  };
+  // Keep a button press from also firing the space bar shortcut.
+  box.onkeyup = e => { if (e.key === " " && !e.target.closest("select")) e.preventDefault(); };
+  box.onclose = () => {
+    cancelAnimationFrame(frame);
+    playing = false;
+    stopMix();
+    for (const v of videos) { v.pause(); v.removeAttribute("src"); v.load(); }
+    document.removeEventListener("visibilitychange",hide);
+    box.remove();
+    cutOpen = false;
+  };
+  document.addEventListener("visibilitychange",hide);
+  cutOpen = true;
+  box.showModal();
+  find1(".cut-play").focus();
+  // Loading both players during the click lets Safari play them, with sound, later in the film.
+  const first = parts.filter(moving);
+  videos.forEach((v,n) => first[n] ? prepare(v,first[n]) : v.load());
+  show(0);
+  play();
+  frame = requestAnimationFrame(tick);
 }
 function undoButton(named) {
   const id = esc(identityLabel(undoEdit.id));
@@ -1014,11 +1175,9 @@ function stopMix() {
   mixPlayer?.stop();
   mixPlayer = undefined;
 }
-function sync() {
+function sync(v = $("video"), src = $("#sound")?.src) {
   stopMix();
-  const v = $("video"),
-    a = $("#sound");
-  if (!v || !a || typeof AudioContext === "undefined") return;
+  if (!v || !src || typeof AudioContext === "undefined") return;
   v.muted = true;
   const context = mixContext ??= new AudioContext(), volume = context.createGain();
   volume.connect(context.destination);
@@ -1062,7 +1221,7 @@ function sync() {
   v.onpause = v.onwaiting = v.onseeking = v.onended = pause;
   v.onplaying = v.onseeked = start;
   v.onratechange = () => { pause(); start(); };
-  fetch(a.src).then(r => { if (!r.ok) throw Error("Mix unavailable"); return r.arrayBuffer(); })
+  fetch(src).then(r => { if (!r.ok) throw Error("Mix unavailable"); return r.arrayBuffer(); })
     .then(data => context.decodeAudioData(data))
     .then(decoded => { buffer = decoded; start(); })
     .catch(() => { if (!closed) notify("Could not load the mix"); });
@@ -1479,6 +1638,7 @@ document.onclick = async (e) => {
   pressedRevision = undefined;
   if (a === "reload") return load(pid || $("#projects").value);
   if (loading) return;
+  if (a === "play-cut") return openCut();
   if (a === "cancel") return discardEditor();
   if (a === "refresh-stem") {
     const control = e.target.closest("[data-a]");
