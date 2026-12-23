@@ -12,7 +12,7 @@
 
 ## How it works
 
-You describe, watch and decide. Codex does the making, and stops for you after every step.
+You describe, watch and decide. Codex does the making, and stops for you after every step. The process is based on the Cinema guide by [RoboNuggets](https://www.skool.com/robonuggets).
 
 1. **Idea.** Say what the film is in a sentence or two.
 2. **Storyboard.** One picture per shot, timed to the length of the film.
@@ -74,5 +74,11 @@ To update, run `git pull` in the Backlot folder, then close and reopen Backlot.
 - [Making a film, step by step](.agents/skills/backlot/references/making-a-film.md): the guide Codex follows
 - [Reference](docs/reference.md): every page and command
 - [Report a problem or suggest something](https://github.com/bryan-inagaki/backlot/issues)
+
+## Credits
+
+Backlot's filmmaking process comes from the **Cinema guide by [RoboNuggets](https://www.skool.com/robonuggets)**: storyboard first, then a simple C++ pre-vis, then use that pre-vis to guide the finished video. Backlot adds the step-by-step Codex skill and the place to review your film. If the process helps you, go and see their work.
+
+Backlot is an independent project and is not affiliated with RoboNuggets.
 
 Backlot is free to use. Maintenance is best effort.
