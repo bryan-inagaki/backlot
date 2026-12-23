@@ -13,7 +13,8 @@ python3 backlot.py serve --open
 Open [Backlot](http://127.0.0.1:4270) while the server is running. Stop it with Control-C in Terminal. The server listens only on this computer. No account, provider key or package installation is needed for review. Importing video takes requires FFmpeg and ffprobe on PATH.
 
 - **Shots** opens a single grid in My mix. Tap a shot to expand its review area above the grid, and tap it again or use the close button to close. My mix remembers each shot’s source in this browser. Boards, Pre-vis and Film picks temporarily show those sources across the grid, with gaps labeled. One strip in the review area holds the board, the pre-vis and every take. Tap a thumbnail to preview it, then tap **Use in film** to approve and choose it in one save. **+ Request fix** tracks something to fix on the take without changing whether it is in the film. A shot with no choice opens on its last take with feedback, otherwise its last take, and its tile stays as it was. Times are minutes, seconds and frames. The end frame is exclusive.
-- **Film & sound** plays existing files. Changing a dropdown auditions a version. Select a mix to save the preference. Choose embedded audio to hear the export itself. Separate audio playback is approximate and starts at film time zero. Changes to the shot list never rewrite existing exports.
+- **Play all** on the Shots page plays every shot in order, using whatever the grid is showing: a take, a pre-vis, or a storyboard held for the shot's planned length. Choose the sound from each take or a saved mix. Nothing is rendered.
+- **Film & sound** plays existing files. **Video files** lists every saved film, with the selected one first. **Show in Finder** opens its folder with the file highlighted. Changing a dropdown auditions a version. Select a mix to save the preference. Choose embedded audio to hear the export itself. A separate mix starts at film time zero and plays in step with the picture. The player shows as muted, so use Mix volume. Changes to the shot list never rewrite existing exports.
 - **Brief** opens first for projects with no shots. Read the concept, explore open questions and keep the saved next action, references and continuity notes within reach.
 - **＋** creates a project. Pick a unique lowercase folder ID. Add shots in order with frame counts, action and camera directions.
 
@@ -21,11 +22,15 @@ Open [Backlot](http://127.0.0.1:4270) while the server is running. Stop it with 
 
 Open this folder in Codex. Try these prompts with the [project skill](.agents/skills/backlot/SKILL.md).
 
-- `$backlot Start a 45-second film about a night race. Plan the shots first.`
+- `$backlot I have an idea for a film. Walk me through it.`
 - `$backlot Resume the night race. Which shots still need references?`
 - `$backlot Compare the selected cut with the latest experiments.`
 
+Codex takes you from the idea to a storyboard, a pre-vis, the look and sound, generated shots and the finished film. It stops after each step so you can look at the result in Backlot. Every paid video needs its own price and your yes. The steps are in [Making a film](.agents/skills/backlot/references/making-a-film.md).
+
 Each project lives in `projects/<id>/project.json`. Keep that folder and your source media backed up. The app references files in place. Moving them breaks links. Projects are ignored by Git. Use only trusted manifests. Studio follows saved project revisions automatically while open, including during playback and drafting. New takes are marked until previewed. Drafts stay on their original targets. If another save intervenes, compare the latest saved values and explicitly continue before saving separately. If updates become unavailable, local review and drafting remain available while project writes pause until a valid read succeeds. After an uncertain save, use the explicit reload guidance and verify the result before trying again.
+
+After updating Backlot, stop and reopen the review desk once. An older copy left running cannot save to projects that use newer features.
 
 ## Attach existing files
 
@@ -35,6 +40,7 @@ Example commands for a project named night-race with shot 01 already planned fol
 python3 backlot.py link night-race reference front ~/Pictures/front.jpg
 python3 backlot.py link night-race storyboard 01 ~/Pictures/board.jpg
 python3 backlot.py link night-race previs 01 ~/Movies/blocking.mp4
+python3 backlot.py link night-race storyboard 01 ~/Pictures/board-v2.jpg --replace
 python3 backlot.py attach night-race 01 v1 ~/Movies/opening.mp4
 python3 backlot.py link night-race stem music ~/Music/music.wav
 python3 backlot.py link night-race mix v1 ~/Music/mix.m4a
@@ -51,7 +57,7 @@ The included local project links to the existing video-pipeline media. The purpl
 
 For a fresh checkout with the original directory structure, run `python3 backlot.py import-summit ~/development/video-pipeline` once. Existing projects are protected from reimport.
 
-Backlot does not submit jobs, upload media or render films. Editorial approval never authorizes generation. See [AGENTS.md](AGENTS.md) for production rules.
+The Backlot app does not submit jobs, upload media or render films. Codex uses the separate `fal.mjs` script for paid videos, one approval at a time. It needs Node and a fal key. Editorial approval never authorizes generation. See [AGENTS.md](AGENTS.md) for production rules.
 
 ## Save a structured creative brief
 

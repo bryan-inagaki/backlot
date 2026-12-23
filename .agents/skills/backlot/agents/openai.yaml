@@ -1,4 +1,4 @@
 interface:
   display_name: "Backlot"
-  short_description: "Plan films, review shots and track selected cuts"
-  default_prompt: "Use $backlot to turn a film idea into a timed shot list and identify missing references."
+  short_description: "Go from an idea to a finished film, step by step"
+  default_prompt: "Use $backlot to walk me through making a film from my idea."

@@ -181,10 +181,12 @@ def activity_record(p):
         return lambda v: (isinstance(v, list) and all(text(x) and x in allowed for x in v)
                           and len(v) == len(set(v)))
     brief_fields = fields((*TEXT_FIELDS, "openQuestions"))
+    id_list = lambda v: isinstance(v, list) and all(identifier(x) for x in v) and len(v) == len(set(v))
     schemas = {
         "add": {"shot": identifier, "frames": frames},
         "plan": {"shot": identifier, "previousFrames": frames, "frames": frames,
                  "fields": fields(("title", "frames", "direction"))},
+        "shots": {"shots": id_list, "changed": id_list, "removed": id_list, "targetFrames": frames},
         "note": {"shot": identifier, "take": optional_id, "note": note},
         "review": {"shot": identifier, "take": identifier, "previousStatus": status,
                    "status": status, "clearedSelection": optional_id},
@@ -551,6 +553,71 @@ def shot(uid, title, frames, direction):
     )
 
 
+def begin_planning(p, first):
+    if p["stage"] == "discovery":
+        p["stage"] = "planning"
+        if first and not p.get("nextActionExplicit") and (
+            "nextAction" not in p or p["nextAction"] == FIRST_ACTION
+        ):
+            p["nextAction"] = "Review the shot list and reference coverage."
+
+
+def set_shots(p, items, expected, seconds=None):
+    """Replace the ordered shot list, keeping the record of every shot that stays."""
+    expect_revision(p, expected)
+    fps = p["delivery"]["fps"]
+
+    def count(value):
+        require(type(value) in (int, float) and 0 < value <= 86400, "Enter positive seconds.")
+        return max(1, round(value * fps))
+
+    require(isinstance(items, list) and items, "Provide a JSON array with every shot in order.")
+    old = {s["id"]: s for s in p["shots"]}
+    require(len(old) == len(p["shots"]), "Duplicate shot ID.")
+    result, changed = [], []
+    for item in items:
+        require(isinstance(item, dict) and set(item) in (
+            {"id", "title", "direction", "seconds"}, {"id", "title", "direction", "frames"}),
+            "Each shot needs id, title, direction and either seconds or frames.")
+        uid = item["id"]
+        require(isinstance(uid, str) and all(s["id"] != uid for s in result), "Duplicate or invalid shot ID.")
+        if uid not in old:
+            slug(uid)
+        planned = shot(uid, item["title"],
+                       count(item["seconds"]) if "seconds" in item else item["frames"], item["direction"])
+        s = old.get(uid, planned)
+        fields = ("title", "frames", "direction")
+        if uid not in old or any(s[k] != planned[k] for k in fields):
+            changed.append(uid)
+        s.update({k: planned[k] for k in fields})
+        result.append(s)
+    kept = {s["id"] for s in result}
+    removed = [uid for uid in old if uid not in kept]
+    for uid in removed:
+        require(not old[uid]["takes"] and not old[uid].get("notes"),
+                "Shot " + uid + " has takes or notes. Keep it in the list.")
+    if seconds is not None:
+        p["delivery"]["targetFrames"] = count(seconds)
+    p["shots"] = result
+    begin_planning(p, not old)
+    return dict(op="shots", shots=[s["id"] for s in result], changed=changed, removed=removed,
+                targetFrames=p["delivery"]["targetFrames"])
+
+
+def show_shots(pid, p):
+    brief_record(p)
+    fps = p["delivery"]["fps"]
+    return dict(project=pid, revision=current_revision(p), fps=fps,
+                scheduledSeconds=round((sum(p.get("bumpers", {}).values())
+                                        + sum(s["frames"] for s in p["shots"])) / fps, 3),
+                targetSeconds=round(p["delivery"]["targetFrames"] / fps, 3),
+                shots=[dict(id=s["id"], title=s["title"], direction=s["direction"], frames=s["frames"],
+                            seconds=round(s["frames"] / fps, 3), storyboard=s.get("storyboard"),
+                            previs=s.get("previs"), selected=s["selected"],
+                            takes=[dict(id=t["id"], status=t["status"], path=t.get("path")) for t in s["takes"]])
+                       for s in p["shots"]])
+
+
 def valid_choice(s):
     selected = s.get("selected")
     if selected is not None:
@@ -633,16 +700,15 @@ def change(p, data):
         item["state"] = state
         event.update(item=item["id"], shot=item["shot"], take=item["take"], previousState=previous, state=state)
     elif op == "add":
-        uid = f"{len(shots) + 1:02}"
-        require(not any(x["id"] == uid for x in shots), "Duplicate shot ID.")
+        # A saved shot list can leave gaps in the numbering.
+        number = len(shots) + 1
+        while any(x["id"] == f"{number:02}" for x in shots):
+            number += 1
+        uid = f"{number:02}"
+        first = not shots
         shots.append(shot(uid, data["title"], data["frames"], data["direction"]))
         event.update(shot=uid, frames=shots[-1]["frames"])
-        if p["stage"] == "discovery":
-            p["stage"] = "planning"
-            if len(shots) == 1 and not p.get("nextActionExplicit") and (
-                "nextAction" not in p or p["nextAction"] == FIRST_ACTION
-            ):
-                p["nextAction"] = "Review the shot list and reference coverage."
+        begin_planning(p, first)
     elif op == "briefPatch":
         patch = data.get("patch")
         if isinstance(patch, dict) and set(patch) == {"continuity"}:
@@ -826,6 +892,8 @@ def attach_take(pid, sid, path, uid):
 
 def link(p, args, meta=None, resolved_path=None):
     kind = args.kind
+    require(not getattr(args, "replace", False) or kind in ("storyboard", "previs"),
+            "Only a storyboard or previs can be replaced. Use a new ID.")
     path = resolved_path if resolved_path is not None else Path(args.path).expanduser().resolve(strict=True)
     suffixes = {
         "image": (".jpg", ".jpeg", ".png", ".webp"),
@@ -845,7 +913,8 @@ def link(p, args, meta=None, resolved_path=None):
     )
     if kind in ("previs", "storyboard"):
         s = pick(p["shots"], args.id)
-        require(not s.get(kind), "Shot already has a " + kind + ".")
+        require(not s.get(kind) or getattr(args, "replace", False),
+                "Shot already has a " + kind + ". Use --replace to swap it.")
         s[kind] = str(path)
         return dict(op="link", kind=kind, id=s["id"])
     items = {
@@ -1000,6 +1069,21 @@ def check(pid, p):
     return issues
 
 
+def reveal(pid, uid):
+    """Show one of the project's saved films in Finder. Never takes a path from the browser."""
+    film = pick(load(pid)["exports"], uid)
+    path = (folder(pid) / film["path"]).resolve()
+    require(path.suffix.lower() in (".mp4", ".mov", ".webm") and path.is_file(),
+            "This video file is missing. It may have been moved or deleted.")
+    require(sys.platform == "darwin", "Opening the folder works on a Mac only.")
+    try:
+        done = subprocess.run(["/usr/bin/open", "-R", str(path)], capture_output=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        done = None
+    require(done is not None and done.returncode == 0,
+            "Finder did not open. Close Backlot, then start it by double-clicking Backlot.command.")
+
+
 def public(pid, p):
     files = {}
 
@@ -1141,6 +1225,10 @@ class Handler(BaseHTTPRequestHandler):
             require(0 < n <= LIMIT, "Request exceeds 65,536 bytes or is empty. Shorten or split the edit.")
             data = json.loads(self.rfile.read(n), object_pairs_hook=unique_keys)
             pid = slug(data["project"])
+            if path == "/reveal":
+                require(set(data) == {"project", "film"}, "Invalid request.")
+                reveal(pid, data["film"])
+                return self.reply({"opened": True})
             if path == "/create":
                 require(not {"briefReview", "reviewWarning", "submission", "approvals", "status", "reviewedThrough"} & data.keys(),
                         "Review metadata is protected.")
@@ -1220,6 +1308,13 @@ def main():
     media.add_argument("path")
     media.add_argument("--label")
     media.add_argument("--mix")
+    media.add_argument("--replace", action="store_true")
+    plan = cmds.add_parser("shots").add_subparsers(dest="shots_action", required=True)
+    plan.add_parser("show").add_argument("project")
+    save = plan.add_parser("set")
+    save.add_argument("project")
+    save.add_argument("--revision", required=True, type=cli_revision)
+    save.add_argument("--seconds", type=float)
     cmds.add_parser("check").add_argument("project")
     activity = cmds.add_parser("changes")
     activity.add_argument("project")
@@ -1294,6 +1389,13 @@ def main():
         else:
             p = mutate(args.project, lambda p: review_brief(p, args.brief_action, args.revision))
             print(json.dumps(brief_record(p), ensure_ascii=False))
+    elif args.action == "shots":
+        if args.shots_action == "set":
+            items = read_patch()
+            p = mutate(args.project, lambda p: set_shots(p, items, args.revision, args.seconds))
+        else:
+            p = load(args.project)
+        print(json.dumps(show_shots(args.project, p), ensure_ascii=False))
     elif args.action == "link":
         meta = None
         path = Path(args.path).expanduser().resolve(strict=True)
