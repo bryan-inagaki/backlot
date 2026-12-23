@@ -34,6 +34,8 @@ The process is based on the Cinema guide by [RoboNuggets](https://www.skool.com/
 
 It runs in your browser, from your own computer. New work appears while it's open.
 
+**There's more to it than this.** The [user guide](docs/guide.md) covers every page, with things to say to Codex.
+
 ## What the pre-vis is for
 
 The pre-vis directs the film. It settles **where characters are, how they move, what the camera does and how long each shot lasts**, before you pay for any video.
@@ -102,8 +104,9 @@ To update, run `git pull` in the Backlot folder, then close and reopen Backlot.
 
 ## More
 
+- [User guide](docs/guide.md): how to use the skill and each page of the web app
 - [Making a film, step by step](.agents/skills/backlot/references/making-a-film.md): the guide Codex follows
-- [Reference](docs/reference.md): every page and command
+- [Reference](docs/reference.md): commands and file details
 - [Report a problem or suggest something](https://github.com/bryan-inagaki/backlot/issues)
 
 ## Credits

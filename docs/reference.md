@@ -1,6 +1,6 @@
 # Backlot reference
 
-Details for each page and command. New here? Start with the [README](../README.md).
+Commands, file details and the finer points of each page. For everyday use, see the [user guide](guide.md).
 
 You rarely need these commands yourself. Codex runs them for you.
 
