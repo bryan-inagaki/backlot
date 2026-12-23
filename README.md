@@ -86,7 +86,14 @@ Afterwards, Astra can make many changes to the finished video itself, such as co
 
 ## Get started
 
-You need a Mac, [Codex](https://developers.openai.com/codex), Python 3.10 or newer, and [FFmpeg](https://ffmpeg.org). Pre-vis also needs Apple's command line tools (`xcode-select --install`).
+You need a Mac, [Codex](https://developers.openai.com/codex), Python 3.10 or newer, and [FFmpeg](https://ffmpeg.org). Pre-vis also needs Apple's command line tools. With [Homebrew](https://brew.sh), this installs everything except Codex, including Node for generating video:
+
+```sh
+xcode-select --install
+brew install python ffmpeg node
+```
+
+Then download Backlot:
 
 ```sh
 git clone https://github.com/bryan-inagaki/backlot.git ~/Movies/Backlot
@@ -104,7 +111,7 @@ Codex opens the web app when there is something to see. To open it yourself, dou
 
 You can go from idea to pre-vis without a video account, using only your Codex plan. Finished shots are made with [fal.ai](https://fal.ai), which charges for each video. Backlot supports its HappyWan, Seedance 2.5 and Kling models.
 
-1. Install [Node](https://nodejs.org) and fal's [genmedia tool](https://github.com/fal-ai-community/genmedia-cli).
+1. Install [Node](https://nodejs.org), if you haven't already, and fal's [genmedia tool](https://github.com/fal-ai-community/genmedia-cli).
 2. Create a key in your [fal dashboard](https://fal.ai/dashboard/keys).
 3. Run this, paste the key into the file that opens, and save. Never paste it into a chat.
 

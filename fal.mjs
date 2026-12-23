@@ -44,6 +44,7 @@ async function price(job) {
 }
 async function main(){
   const path=join(root,'api-key');
+  if(!existsSync(path))stop('No fal key yet. See Generating video in README.md.');
   const st=lstatSync(path);
   if(!st.isFile()||st.mode&0o077||st.uid!==process.getuid())stop('Expected a private, owner-only key file.');
   key=readFileSync(path,'utf8').trim();

@@ -164,6 +164,13 @@ globalThis.fetch=async(url,o={})=>{
         return subprocess.run(["node", "--import", self.stub.as_uri(), str(ROOT / "fal.mjs"), *map(str, args)],
                               env=dict(HOME=str(self.home), PATH=os.environ["PATH"], **env), capture_output=True, text=True)
 
+    def test_missing_key_points_to_the_setup_steps(self):
+        (self.home / ".config/fal/api-key").unlink()
+        done = self.fal("check")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("No fal key yet", done.stderr + done.stdout)
+        self.assertEqual(self.log.read_text(), "")
+
     def test_download_saves_once_without_sending_the_key(self):
         out = self.home / "takes/new/take.mp4"
         done = self.fal("download", "req1", out)
