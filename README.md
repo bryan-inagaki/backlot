@@ -41,7 +41,7 @@ Codex opens Backlot in your browser when there is something to see. To open it y
 
 ## Generating video
 
-You can go from idea to pre-vis without a video account. Finished shots are made with [fal.ai](https://fal.ai), which charges for each video.
+You can go from idea to pre-vis without a video account. Finished shots are made with [fal.ai](https://fal.ai), which charges for each video. Backlot supports its HappyWan, Seedance 2.5 and Kling models.
 
 1. Install [Node](https://nodejs.org) and fal's [genmedia tool](https://github.com/fal-ai-community/genmedia-cli).
 2. Create a key in your [fal dashboard](https://fal.ai/dashboard/keys).
@@ -54,7 +54,14 @@ chmod 600 ~/.config/fal/api-key
 open -e ~/.config/fal/api-key
 ```
 
-**Codex is told to show you the exact price and wait for your yes before every video**, and to ask before uploading any of your pictures or clips. It never retries a failed video by itself.
+**Codex is told to show you the exact price and wait for your yes before every video**, and to ask before uploading any of your pictures or clips. It is also told never to retry a failed video by itself.
+
+### Using another service
+
+fal.ai is the only service built in, but you have two other options:
+
+- **Ask Codex to use a different one.** Name the service and point Codex to its instructions. This is untested, and Backlot's built-in price check and one-time approval only cover fal.ai, so check the price yourself before you say yes.
+- **Bring your own video.** Make a shot anywhere, or film it, then ask Codex to add the file to Backlot as a take.
 
 ## Your films
 
