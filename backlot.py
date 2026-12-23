@@ -3,7 +3,7 @@
 
 import fcntl, time, uuid
 from contextlib import contextmanager
-import argparse, csv, hashlib, json, mimetypes, os, re, subprocess, sys, tempfile, threading, webbrowser
+import argparse, hashlib, json, mimetypes, os, re, subprocess, sys, tempfile, threading, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
@@ -934,114 +934,6 @@ def link(p, args, meta=None, resolved_path=None):
     return dict(op="link", kind=kind, id=entry["id"])
 
 
-def summit(src):
-    pid = "summit-point"
-    require(
-        not folder(pid).exists(),
-        "Summit Point already exists. Import will not overwrite it.",
-    )
-    src = Path(src).expanduser().resolve()
-    film = src / "film"
-    score = film / "score"
-    cuts = json.loads((score / "cuts.json").read_text())
-    rows = list(csv.DictReader((film / "shot-list.csv").read_text().splitlines()))
-    require(
-        len(cuts) == 18 and len(rows) == 16 and sum(x["frames"] for x in cuts) == 1440,
-        "Unexpected Summit Point timeline.",
-    )
-    p = fresh(
-        "Summit Point",
-        "A solo lap of Summit Point Main with the 1995 Ford Probe GT in 4OGS Racing livery.",
-    )
-    p.update(
-        stage="review",
-        nextAction="Review the selected film or audition the alternate Shot 02 mix.",
-        selectedExport="v2",
-        bumpers={"head": cuts[0]["frames"], "tail": cuts[-1]["frames"]},
-    )
-    p["delivery"].update(width=1280, height=720)
-    p["continuity"] = [
-        "Use the current cyan, purple and white #427 livery.",
-        "Keep the offset hood scoop facing forward.",
-        "The selected film retains the purple rear. White overlays were rejected for edge jitter.",
-    ]
-    p["references"] = [
-        dict(label=label, path=str(src / "happywan" / file))
-        for label, file in [
-            ("Front and livery", "current.jpg"),
-            ("Passenger side", "1178.jpg"),
-            ("Rear before Summit", "1177.jpg"),
-        ]
-    ]
-    folder(pid).mkdir(parents=True)
-    try:
-        for row, cut in zip(rows, cuts[1:-1]):
-            uid = row["Shot"].zfill(2)
-            prompt = (film / "prompts" / (uid + ".txt")).read_text().strip()
-            s = shot(uid, row["Title"], cut["frames"], prompt)
-            s.update(
-                storyboard=str(src / "summit-427/frames" / f"{uid}.jpg"),
-                previs=str(film / "previs" / f"{uid}.mp4"),
-                quoteUSD=float(row["Quoted USD"]),
-                plannedFrames=int(row["Frames"]),
-            )
-            paths = [film / row["File"]] + sorted(
-                (film / "revisions" / uid).glob(uid + "-*-[vV]*.mp4")
-            )
-            for file in paths:
-                tid = (
-                    "original" if file == paths[0] else file.stem.split("-")[-1].lower()
-                )
-                add_take(pid, p, s, file, tid)
-                if file == Path(cut["path"]) or str(file).endswith(
-                    "/film/" + cut["path"].split("/film/")[-1]
-                ):
-                    s["selected"] = tid
-                    s["takes"][-1]["status"] = "approved"
-            require(s["selected"], "No selected take for " + uid)
-            p["shots"].append(s)
-        for uid, name, label in [
-            ("v2", "427-Garage-Review-v2", "Purple rear"),
-            ("v3", "427-Summit-White-Rear-v3", "White rear"),
-            ("v4", "427-Summit-White-Rear-v4", "White rear · stabilized"),
-        ]:
-            f = score / (name + ".mp4")
-            p["exports"].append(
-                dict(
-                    id=uid,
-                    label=label,
-                    path=str(f),
-                    mix="v2" if uid == "v2" else "v3",
-                    status="approved" if uid == "v2" else "rejected",
-                    **probe(f),
-                )
-            )
-        p["audio"]["mixes"] = [
-            dict(id=uid, label=label, path=str(score / f"427-Garage-Preview-{uid}.m4a"))
-            for uid, label in [
-                ("v2", "Garage rock · original"),
-                ("v3", "Garage rock · Shot 02 whoosh"),
-            ]
-        ]
-        p["audio"]["selectedMix"] = "v2"
-        p["audio"]["stems"] = [
-            dict(label=l, path=str(score / f))
-            for l, f in [
-                ("Engine and effects", "427-Track-v2.wav"),
-                ("Music", "427-Garage-Score-v2.wav"),
-            ]
-        ]
-        p["activity"] = {"baseline": current_revision(p), "entries": []}
-        store(pid, p)
-    except Exception:
-        import shutil
-
-        shutil.rmtree(folder(pid) / "thumbs", ignore_errors=True)
-        if not any(folder(pid).iterdir()):
-            folder(pid).rmdir()
-        raise
-
-
 def check(pid, p):
     issues = []
     fps = p["delivery"]["fps"]
@@ -1292,7 +1184,6 @@ def main():
     serve = cmds.add_parser("serve")
     serve.add_argument("--port", type=int, default=4270)
     serve.add_argument("--open", action="store_true")
-    cmds.add_parser("import-summit").add_argument("source")
     new = cmds.add_parser("new")
     new.add_argument("project")
     new.add_argument("title")
@@ -1345,8 +1236,6 @@ def main():
             if args.open:
                 webbrowser.open(url)
             http.serve_forever()
-    elif args.action == "import-summit":
-        summit(args.source)
     elif args.action == "new":
         create(args.project, fresh(args.title, ""))
     elif args.action == "changes":
