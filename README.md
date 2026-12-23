@@ -1,18 +1,20 @@
 # Backlot
 
-**Make a short film with Codex, one step at a time.** Start with a sentence. Codex walks you through the storyboard, pre-vis, look, sound and finished shots. Backlot is where you watch it come together.
+**See the film you're making with Codex.** Codex can create storyboards, animation, video and sound, but they end up as files and links scattered through a chat. Backlot puts them all in one place, shot by shot, so you can watch your film take shape and decide what stays.
 
-| Storyboard | Pre-vis | Finished shot |
-|---|---|---|
-| ![Storyboard: the robot walks under a broken freeway](docs/examples/dustwalker/01-storyboard.jpg) | ![Pre-vis: the robot walks under a broken freeway](docs/examples/dustwalker/01-previs.jpg) | ![Finished shot: the robot walks under a broken freeway](docs/examples/dustwalker/01-final.jpg) |
-| ![Storyboard: a boot stops above a seedling](docs/examples/dustwalker/02-storyboard.jpg) | ![Pre-vis: a boot stops above a seedling](docs/examples/dustwalker/02-previs.jpg) | ![Finished shot: a boot stops above a seedling](docs/examples/dustwalker/02-final.jpg) |
-| ![Storyboard: the robot shelters the seedling](docs/examples/dustwalker/03-storyboard.jpg) | ![Pre-vis: the robot shelters the seedling](docs/examples/dustwalker/03-previs.jpg) | ![Finished shot: the robot shelters the seedling](docs/examples/dustwalker/03-final.jpg) |
+![Backlot with a shot open: the finished take, its storyboard and pre-vis, and buttons to use it in the film or request a fix](docs/examples/dustwalker/backlot.jpg)
 
-*Dustwalker, a 12-second film. It began as "a robot walking through a post-apocalyptic wasteland."*
+- **See every version of a shot.** Storyboard, pre-vis and every take sit side by side. Click one to watch it.
+- **Play the whole film at any stage.** Play all runs your shots in order, filling in with pre-vis or storyboards where there's no finished take yet.
+- **Choose what's in the film.** Pick the take you want for each shot, and change your mind later.
+- **Tell Codex what to fix.** Leave a note or request a fix on the take you're watching. Then ask Codex to read your notes.
+- **Try different sound.** Play the film with any of your saved mixes.
 
-## How it works
+New work from Codex appears while Backlot is open. It runs in your browser, from your own computer.
 
-You describe, watch and decide. Codex does the making, and stops for you after every step. The process is based on the Cinema guide by [RoboNuggets](https://www.skool.com/robonuggets).
+## From idea to finished film
+
+Backlot comes with a Codex skill that walks you through making the film. Codex does the making, and stops after every step so you can look at the result in Backlot. The process is based on the Cinema guide by [RoboNuggets](https://www.skool.com/robonuggets).
 
 1. **Idea.** Say what the film is in a sentence or two.
 2. **Storyboard.** One picture per shot, timed to the length of the film.
@@ -21,9 +23,13 @@ You describe, watch and decide. Codex does the making, and stops for you after e
 5. **Generate.** One shot at a time. You see the price and say yes before each one.
 6. **Finish.** Join the shots, add music and save the film.
 
-![Backlot showing the shots in Dustwalker](docs/examples/dustwalker/backlot.jpg)
+| Storyboard | Pre-vis | Finished shot |
+|---|---|---|
+| ![Storyboard: the robot walks under a broken freeway](docs/examples/dustwalker/01-storyboard.jpg) | ![Pre-vis: the robot walks under a broken freeway](docs/examples/dustwalker/01-previs.jpg) | ![Finished shot: the robot walks under a broken freeway](docs/examples/dustwalker/01-final.jpg) |
+| ![Storyboard: a boot stops above a seedling](docs/examples/dustwalker/02-storyboard.jpg) | ![Pre-vis: a boot stops above a seedling](docs/examples/dustwalker/02-previs.jpg) | ![Finished shot: a boot stops above a seedling](docs/examples/dustwalker/02-final.jpg) |
+| ![Storyboard: the robot shelters the seedling](docs/examples/dustwalker/03-storyboard.jpg) | ![Pre-vis: the robot shelters the seedling](docs/examples/dustwalker/03-previs.jpg) | ![Finished shot: the robot shelters the seedling](docs/examples/dustwalker/03-final.jpg) |
 
-In Backlot you can play every shot in order, compare takes, choose the ones you want and ask for fixes.
+*Dustwalker, a 12-second film. It began as "a robot walking through a post-apocalyptic wasteland."*
 
 ## Get started
 
@@ -77,7 +83,7 @@ To update, run `git pull` in the Backlot folder, then close and reopen Backlot.
 
 ## Credits
 
-Backlot's filmmaking process comes from the **Cinema guide by [RoboNuggets](https://www.skool.com/robonuggets)**: storyboard first, then a simple C++ pre-vis, then use that pre-vis to guide the finished video. Backlot adds the step-by-step Codex skill and the place to review your film. If the process helps you, go and see their work.
+Backlot's filmmaking process comes from the **Cinema guide by [RoboNuggets](https://www.skool.com/robonuggets)**: storyboard first, then a simple C++ pre-vis, then use that pre-vis to guide the finished video. Backlot adds the visual place to review your film, and a Codex skill that walks you through the steps. If the process helps you, go and see their work.
 
 Backlot is an independent project and is not affiliated with RoboNuggets.
 
