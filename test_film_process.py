@@ -103,6 +103,17 @@ class ShotList(unittest.TestCase):
                 b.reveal("test", "final")
         self.assertEqual(b.load("test"), before)
 
+    def test_header_logo_is_served(self):
+        handler = b.Handler.__new__(b.Handler)
+        handler.command, handler.path = "GET", "/logo.svg"
+        handler.headers = {"Host": "localhost:1"}
+        handler.server = type("Server", (), {"server_port": 1})()
+        sent = []
+        handler.reply = lambda data, mime="", code=200: sent.append((data, mime))
+        handler.dispatch()
+        self.assertEqual(sent, [((ROOT / "web/logo.svg").read_bytes(), "image/svg+xml; charset=utf-8")])
+        self.assertIn('src="/logo.svg"', (ROOT / "web/index.html").read_text())
+
     def test_navigation_follows_the_work(self):
         app = (ROOT / "web/app.js").read_text()
         order = [app.index(x) for x in ('[2,"Brief"]', '[0,"Shots"]', '[1,"Film & sound"]', '[3,"Feedback"]')]
@@ -152,6 +163,13 @@ globalThis.fetch=async(url,o={})=>{
     def fal(self, *args, **env):
         return subprocess.run(["node", "--import", self.stub.as_uri(), str(ROOT / "fal.mjs"), *map(str, args)],
                               env=dict(HOME=str(self.home), PATH=os.environ["PATH"], **env), capture_output=True, text=True)
+
+    def test_missing_key_points_to_the_setup_steps(self):
+        (self.home / ".config/fal/api-key").unlink()
+        done = self.fal("check")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("No fal key yet", done.stderr + done.stdout)
+        self.assertEqual(self.log.read_text(), "")
 
     def test_download_saves_once_without_sending_the_key(self):
         out = self.home / "takes/new/take.mp4"

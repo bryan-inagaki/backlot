@@ -37,16 +37,9 @@ header {
   font-weight: 850;
   letter-spacing: 2.8px;
 }
-i {
-  width: 32px;
-  height: 22px;
-  background: repeating-linear-gradient(
-    90deg,
-    var(--gold) 0 8px,
-    transparent 8px 12px
-  );
-  transform: skew(-22deg);
-  margin-right: 5px;
+.brand img {
+  height: 28px;
+  margin-right: 2px;
 }
 button,
 select,
@@ -377,8 +370,8 @@ output {
   .bar button {
     padding: 6px;
   }
-  .brand i {
-    width: 20px;
+  .brand img {
+    height: 20px;
   }
 }
 

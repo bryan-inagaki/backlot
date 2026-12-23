@@ -1,307 +1,155 @@
-# Backlot
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/wordmark-dark.svg">
+    <img src="docs/images/wordmark-light.svg" width="400" alt="Backlot: an outline, a solid block and a finished gold frame, stacked">
+  </picture>
+</p>
 
-A local workspace for planning films, reviewing takes and recording editorial decisions with Codex. Free to use. Maintenance is best effort.
+<p align="center">
+  <strong>Make short films with Astra, and see everything you've made.</strong><br>
+  A Codex skill that walks you from idea to finished film, and a web app that shows you every shot along the way.
+</p>
 
-## Open the review desk
+<p align="center">
+  <a href="https://github.com/bryan-inagaki/backlot/releases/latest"><img src="https://img.shields.io/github/v/release/bryan-inagaki/backlot?color=FFBE54" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/platform-macOS-FFBE54" alt="Runs on macOS">
+  <img src="https://img.shields.io/badge/built%20for-GPT--6.3%20Astra-8492A6" alt="Built for GPT-6.3 Astra">
+  <img src="https://img.shields.io/badge/Codex-skill-8492A6" alt="Codex skill">
+  <img src="https://img.shields.io/badge/pre--vis-local%20C%2B%2B-8492A6" alt="Pre-vis made locally in C++">
+  <img src="https://img.shields.io/badge/video-fal.ai-8492A6" alt="Video generated through fal.ai">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-59636E" alt="License: MIT"></a>
+</p>
 
-Double-click **Backlot.command** on macOS or run the following from this folder with Python 3.10 or newer.
+<p align="center">
+  <a href="#get-started"><strong>Get started</strong></a> ·
+  <a href="#why-it-exists"><strong>Why it exists</strong></a> ·
+  <a href="#what-the-pre-vis-is-for"><strong>The pre-vis</strong></a> ·
+  <a href="docs/guide.md"><strong>User guide</strong></a> ·
+  <a href="#credits"><strong>Credits</strong></a>
+</p>
 
-```sh
-python3 backlot.py serve --open
-```
+---
 
-Open [Backlot](http://127.0.0.1:4270) while the server is running. Stop it with Control-C in Terminal. The server listens only on this computer. No account, provider key or package installation is needed for review. Importing video takes requires FFmpeg and ffprobe on PATH.
+![Backlot with a shot open: the finished take, its storyboard and pre-vis, and buttons to use it in the film or request a fix](docs/examples/dustwalker/backlot.jpg)
 
-- **Shots** opens a single grid in My mix. Tap a shot to expand its review area above the grid, and tap it again or use the close button to close. My mix remembers each shot’s source in this browser. Boards, Pre-vis and Film picks temporarily show those sources across the grid, with gaps labeled. One strip in the review area holds the board, the pre-vis and every take. Tap a thumbnail to preview it, then tap **Use in film** to approve and choose it in one save. **+ Request fix** tracks something to fix on the take without changing whether it is in the film. A shot with no choice opens on its last take with feedback, otherwise its last take, and its tile stays as it was. Times are minutes, seconds and frames. The end frame is exclusive.
-- **Play all** on the Shots page plays every shot in order, using whatever the grid is showing: a take, a pre-vis, or a storyboard held for the shot's planned length. Choose the sound from each take or a saved mix. Nothing is rendered.
-- **Film & sound** plays existing files. **Video files** lists every saved film, with the selected one first. **Show in Finder** opens its folder with the file highlighted. Changing a dropdown auditions a version. Select a mix to save the preference. Choose embedded audio to hear the export itself. A separate mix starts at film time zero and plays in step with the picture. The player shows as muted, so use Mix volume. Changes to the shot list never rewrite existing exports.
-- **Brief** opens first for projects with no shots. Read the concept, explore open questions and keep the saved next action, references and continuity notes within reach.
-- **＋** creates a project. Pick a unique lowercase folder ID. Add shots in order with frame counts, action and camera directions.
+## Why it exists
 
-## Work with Codex
+The first time I made a film this way, I did it all by hand, and ran into two problems.
 
-Open this folder in Codex. Try these prompts with the [project skill](.agents/skills/backlot/SKILL.md).
+1. **Keeping it consistent.** Every step depended on me remembering what to ask for and what we had already decided. **The skill fixes that.** It takes you through the same steps each time and carries your decisions from one to the next.
+2. **Seeing what I had.** I was constantly asking for links to files. There was no easy way to see what had been built, or to manage the takes that piled up as I made edits with Astra. **The web app fixes that.** Everything is in one place, shot by shot.
 
-- `$backlot I have an idea for a film. Walk me through it.`
-- `$backlot Resume the night race. Which shots still need references?`
-- `$backlot Compare the selected cut with the latest experiments.`
+## The skill
 
-Codex takes you from the idea to a storyboard, a pre-vis, the look and sound, generated shots and the finished film. It stops after each step so you can look at the result in Backlot. Every paid video needs its own price and your yes. The steps are in [Making a film](.agents/skills/backlot/references/making-a-film.md).
+Tell it your idea. [GPT-6.3 Astra](https://openai.com/index/introducing-gpt-6-3-astra/) does the making, and stops after each step so you can look and decide.
 
-Each project lives in `projects/<id>/project.json`. Keep that folder and your source media backed up. The app references files in place. Moving them breaks links. Projects are ignored by Git. Use only trusted manifests. Studio follows saved project revisions automatically while open, including during playback and drafting. New takes are marked until previewed. Drafts stay on their original targets. If another save intervenes, compare the latest saved values and explicitly continue before saving separately. If updates become unavailable, local review and drafting remain available while project writes pause until a valid read succeeds. After an uncertain save, use the explicit reload guidance and verify the result before trying again.
+1. **Idea.** Say what the film is in a sentence or two.
+2. **Storyboard.** One picture per shot, timed to the length of the film.
+3. **Pre-vis.** A simple 3D version of the film that settles how everything moves.
+4. **Look and sound.** Choose the style and plan what we hear.
+5. **Generate.** A paid AI video model makes each finished shot. You see the price and say yes before each one.
+6. **Finish.** Make final edits, join the shots, add music and save the film.
 
-After updating Backlot, stop and reopen the review desk once. An older copy left running cannot save to projects that use newer features.
+The process is based on [this video](https://www.youtube.com/watch?v=UYVDOcW9WvE) by RoboNuggets.
 
-## Attach existing files
+## The web app
 
-Example commands for a project named night-race with shot 01 already planned follow. Use your own filenames. IDs are unique within each category. Take IDs are unique within a shot.
+- **See every version of a shot.** Storyboard, pre-vis and every take sit side by side. Click one to watch it.
+- **Manage your takes.** Each edit or new version is kept as its own take. Choose the one you want in the film, and change your mind later.
+- **Play the whole film at any stage.** Play all runs your shots in order, using pre-vis or storyboards where there's no finished take yet.
+- **Ask for changes.** Leave a note or request a fix on the take you're watching, then ask Codex to read your notes.
+- **Try different sound.** Play the film with any of your saved mixes.
 
-```sh
-python3 backlot.py link night-race reference front ~/Pictures/front.jpg
-python3 backlot.py link night-race storyboard 01 ~/Pictures/board.jpg
-python3 backlot.py link night-race previs 01 ~/Movies/blocking.mp4
-python3 backlot.py link night-race storyboard 01 ~/Pictures/board-v2.jpg --replace
-python3 backlot.py attach night-race 01 v1 ~/Movies/opening.mp4
-python3 backlot.py link night-race stem music ~/Music/music.wav
-python3 backlot.py link night-race mix v1 ~/Music/mix.m4a
-python3 backlot.py link night-race film v1 ~/Movies/review.mp4 --mix v1
-python3 backlot.py check night-race
-python3 -m unittest
-```
+It runs in your browser, from your own computer. New work appears while it's open.
 
-Use browser-compatible media such as H.264 MP4 and AAC. Attaching a take extracts one JPEG thumbnail. The check looks for missing files, unapproved selections and duration mismatches. It cannot judge continuity or audio sync.
+**There's more to it than this.** The [user guide](docs/guide.md) covers every page, with things to say to Codex.
 
-## Summit Point
+## What the pre-vis is for
 
-The included local project links to the existing video-pipeline media. The purple-rear v2 film and its original v2 mix are selected. The v3 whoosh mix is available separately. Both white-rear films remain rejected. The importer reconstructs selections from the cut list. Other takes start unreviewed. It does not reconstruct the chat history.
+The pre-vis directs the film. It settles **where characters are, how they move, what the camera does and how long each shot lasts**, before you pay for any video.
 
-For a fresh checkout with the original directory structure, run `python3 backlot.py import-summit ~/development/video-pipeline` once. Existing projects are protected from reimport.
+Astra makes it on your computer by writing a small C++ program, so there's no 3D software to learn and no video cost. Change it as often as you like.
 
-The Backlot app does not submit jobs, upload media or render films. Codex uses the separate `fal.mjs` script for paid videos, one approval at a time. It needs Node and a fal key. Editorial approval never authorizes generation. See [AGENTS.md](AGENTS.md) for production rules.
+**It works for any style of film.** The pre-vis is always plain, colored shapes, because it only guides movement and timing. The look comes later. Here are three shots from *Dustwalker*, a 12-second film:
 
-## Save a structured creative brief
+| Storyboard | Pre-vis | Finished shot |
+|---|---|---|
+| ![Storyboard: the robot walks under a broken freeway](docs/examples/dustwalker/01-storyboard.jpg) | ![Pre-vis: the robot walks under a broken freeway](docs/examples/dustwalker/01-previs.jpg) | ![Finished shot: the robot walks under a broken freeway](docs/examples/dustwalker/01-final.jpg) |
+| ![Storyboard: a boot stops above a seedling](docs/examples/dustwalker/02-storyboard.jpg) | ![Pre-vis: a boot stops above a seedling](docs/examples/dustwalker/02-previs.jpg) | ![Finished shot: a boot stops above a seedling](docs/examples/dustwalker/02-final.jpg) |
+| ![Storyboard: the robot shelters the seedling](docs/examples/dustwalker/03-storyboard.jpg) | ![Pre-vis: the robot shelters the seedling](docs/examples/dustwalker/03-previs.jpg) | ![Finished shot: the robot shelters the seedling](docs/examples/dustwalker/03-final.jpg) |
 
-The CLI edits local project records with no media processing. Read the current revision before each update. For a new project start with the following commands.
+## Do you still need AI video?
 
-```sh
-python3 backlot.py new night-race "Night race"
-python3 backlot.py brief show night-race
-python3 backlot.py brief update night-race --revision 0 <<'JSON'
-{"brief":"A night race","intent":"Build suspense – Spannung","audience":"Race fans"}
-JSON
-python3 backlot.py brief update night-race --revision 1 <<'JSON'
-{"desiredEmotionalResponse":"Anticipation","storyBeats":"Grid\nFlag","charactersAndSubjects":"Driver","locations":"Track","visualStyle":"Noir","cinematography":"Low angles","lighting":"Headlights","sound":"Engine","music":"Sparse","dialogue":"","durationGoal":"45 seconds","aspectRatio":"16:9","deliveryRequirements":"Festival master","constraints":"One location","exclusions":"No crowds","openQuestions":["Which corner?\nCheck the map."],"nextAction":"Review lighting"}
-JSON
-python3 backlot.py brief update night-race --revision 2 <<'JSON'
-{"intent":"","openQuestions":[]}
-JSON
-python3 backlot.py brief show night-race
-```
+**Yes, for finished shots like these.** The storyboard and pre-vis don't replace the AI video model. They give it something to follow, so shots come out more consistent and you spend less on guesses.
 
-The editable keys are `brief` (the original concept), `intent`, `audience`, `desiredEmotionalResponse`, `storyBeats`, `charactersAndSubjects`, `locations`, `visualStyle`, `cinematography`, `lighting`, `sound`, `music`, `dialogue`, `durationGoal`, `aspectRatio`, `deliveryRequirements`, `constraints`, `exclusions`, `openQuestions` and `nextAction`. All are text except `openQuestions`, an ordered array of strings. Use an empty string or empty array to clear a value. Omitted keys keep their stored values. Legacy non-text questions are retained and cannot be replaced through this command. The show command reports actual delivery settings separately from creative goals.
+Afterwards, Astra can make many changes to the finished video itself, such as color, wording, effects, sound or a few extra frames, without paying for a new one. If the movement or camera is wrong, fix the pre-vis and generate that shot again.
 
-Each update returns the new revision. If the revision is stale or the project is busy, reread it and reconcile your edits before submitting again. Each UTF-8 patch must fit within 65,536 bytes including whitespace. Submit smaller patches with successive current revisions when needed. Concurrent manual edits to project.json are unsupported.
+## Get started
 
-## Guided discovery
-
-Start with a single idea, a partially developed brief or a supplied treatment.
-Create a project once, then use the current revision from `brief show` for every
-save. The Brief tab in the studio is available before the first shot and edits
-one section at a time. Save sends only that section's changed values. Cancel
-discards local edits. After a failed save, copy the draft and reload the project
-before reconciling. Keep each request within 65,536 UTF-8 bytes, including the
-JSON envelope in the studio.
-
-The brief leads with your concept and intended feeling. Use **Read full
-treatment** when the concept is long. Browse open questions with the arrows
-or expand **All questions**; neither action edits the brief. A saved next
-action appears beside the questions, with automatic prompts labelled as
-suggestions. Each editable section retains a local Edit button. Shots and
-Film & sound remain available in the navigation.
-
-**One-line idea.** “An amateur racer drives through the night.” Ask what the
-audience should feel and which visible details need to stay consistent. If the
-filmmaker chooses suspense and agrees to retain the rear wrap, save those
-decisions and keep the missing rear view open.
+You need a Mac, [Codex](https://developers.openai.com/codex), Python 3.10 or newer, and [FFmpeg](https://ffmpeg.org). Pre-vis also needs Apple's command line tools. With [Homebrew](https://brew.sh), this installs everything except Codex, including Node for generating video:
 
 ```sh
-python3 backlot.py new night-drive "Night Drive"
-python3 backlot.py brief show night-drive
-python3 backlot.py brief update night-drive --revision 0 <<'JSON'
-{"brief":"An amateur racer drives through the night.","desiredEmotionalResponse":"Suspense","constraints":"Retain the rear wrap.","openQuestions":["What does the rear wrap look like?"],"nextAction":"Gather the rear view."}
-JSON
+xcode-select --install
+brew install python ffmpeg node
 ```
 
-**Partial brief.** On resume, summarize suspense, the wrap constraint, the
-unanswered rear view and the next action. If the filmmaker supplies a cockpit
-constraint but defers the helmet, append the new requirement and unanswered
-choice while leaving the earlier direction intact.
+Then download Backlot:
 
 ```sh
-python3 backlot.py brief show night-drive
-python3 backlot.py brief update night-drive --revision 1 <<'JSON'
-{"constraints":"Retain the rear wrap.\nKeep the cockpit layout consistent.","openQuestions":["What does the rear wrap look like?","Which helmet should the racer wear?"],"nextAction":"Gather rear and cockpit views."}
-JSON
+git clone https://github.com/bryan-inagaki/backlot.git ~/Movies/Backlot
 ```
 
-**Treatment.** For a new treatment, create a separate project and save the
-filmmaker's original prose verbatim. Record any agreed story beats separately.
-If delivery goals are still undecided, leave them open. A suggested soundtrack
-can remain an outstanding question until the filmmaker chooses it.
+Open that folder in Codex, choose **GPT-6.3 Astra** as the model, and say:
+
+> $backlot I have an idea for a film. Walk me through it.
+
+Backlot was built and tested with Astra. Other models may struggle with the pre-vis and video edits.
+
+Codex opens the web app when there is something to see. To open it yourself, double-click **Backlot.command**.
+
+## Generating video
+
+You can go from idea to pre-vis without a video account, using only your Codex plan. Finished shots are made with [fal.ai](https://fal.ai), which charges for each video. Backlot supports its HappyWan, Seedance 2.5 and Kling models.
+
+1. Install [Node](https://nodejs.org), if you haven't already, and fal's [genmedia tool](https://github.com/fal-ai-community/genmedia-cli).
+2. Create a key in your [fal dashboard](https://fal.ai/dashboard/keys).
+3. Run this, paste the key into the file that opens, and save. Never paste it into a chat.
 
 ```sh
-python3 backlot.py new tidal "Tidal"
-python3 backlot.py brief show tidal
-python3 backlot.py brief update tidal --revision 0 <<'JSON'
-{"brief":"A fisher waits on the shore.\nThe tide rises as the last boat returns.","storyBeats":"Waiting\nReturn","openQuestions":["Music or natural sound?","What duration is intended?"],"nextAction":"Discuss sound and duration."}
-JSON
+mkdir -p ~/.config/fal
+touch ~/.config/fal/api-key
+chmod 600 ~/.config/fal/api-key
+open -e ~/.config/fal/api-key
 ```
 
-These examples use the revisions produced by the preceding commands. For
-existing projects always reread the saved brief and reconcile conflicting
-changes before submitting a new revision. A saved draft records creative
-direction without production approval.
+**Codex is told to show you the exact price and wait for your yes before every video**, and to ask before uploading any of your pictures or clips. It is also told never to retry a failed video by itself.
 
-## Review a saved creative brief
+### Using another service
 
-The Brief tab shows Draft, In Review or Approved. Submit saved creative text for
-review, then inspect the complete submitted version before choosing **Approve this
-brief**. Open questions can remain unanswered. **Request changes** returns the
-brief to Draft. Creative edits reopen review, while editing working notes keeps the
-current review state. Expand **Approval history** to read and compare each
-numbered approved version with the current direction.
+fal.ai is the only service built in, but you have two other options:
 
-These local commands work with the same saved review record as the studio.
-Use the current revision shown by each read, and read again after each decision.
+- **Ask Codex to use a different one.** Name the service and point Codex to its instructions. This is untested, and Backlot's built-in price check and one-time approval only cover fal.ai, so check the price yourself before you say yes.
+- **Bring your own video.** Make a shot anywhere, or film it, then ask Codex to add the file to Backlot as a take.
 
-```sh
-python3 backlot.py brief show night-drive
-python3 backlot.py brief submit night-drive --revision 2
-python3 backlot.py brief show night-drive
-python3 backlot.py brief approve night-drive --revision 3
-python3 backlot.py brief approvals night-drive
-python3 backlot.py brief inspect night-drive 1
-```
+## Your films
 
-For a separate review cycle, submit again from Draft, then use
-`python3 backlot.py brief request-changes night-drive --revision N` with the
-current In Review revision. If the revision has changed or the result is
-uncertain, reread before taking any further decision. Approval applies only to
-creative direction and grants no permission for generation, uploads, rendering,
-spending or retries.
+Films are saved in the `projects` folder on your computer. Codex looks at them as it works, and your pictures and clips go to fal.ai only when you agree. Updating Backlot leaves your films alone. Nothing backs them up for you, so keep a copy somewhere safe.
 
-## Read saved project changes
+To update, run `git pull` in the Backlot folder, then close and reopen Backlot.
 
-Use the revision from the last saved project you reviewed.
+## More
 
-```sh
-python3 backlot.py changes night-race --since 4
-```
+- [User guide](docs/guide.md): how to use the skill and each page of the web app
+- [Making a film, step by step](.agents/skills/backlot/references/making-a-film.md): the guide Codex follows
+- [Reference](docs/reference.md): commands and file details
+- [Report a problem or suggest something](https://github.com/bryan-inagaki/backlot/issues)
 
-The JSON reports the current `revision`, the coverage `baseline`, whether
-the requested range is `complete`, and ordered `entries` for revisions after
-the cursor. If the cursor is the current revision, the entries are empty and
-coverage is complete. Projects created or imported before activity tracking
-have a baseline at their first tracked save's preceding revision. Earlier
-cursors return the known suffix with `complete: false`. Negative, invalid and
-future revisions fail with a diagnostic.
+## Credits
 
-The command reads the saved project without modifying it. Each accepted studio
-or CLI save records an operation and its affected IDs or edited field names,
-including unchanged saves. Approval snapshots are available through
-`brief approvals` and `brief inspect`.
+Backlot's filmmaking process comes from **RoboNuggets** and the video [Astra GPT-6.3 & C++ Just Unlocked a New Era for AI Video](https://www.youtube.com/watch?v=UYVDOcW9WvE): storyboard first, then a simple C++ pre-vis, then use that pre-vis to guide the finished video. Backlot turns that process into a Codex skill and adds the web app. If the process helps you, go and see their work.
 
-### Feedback inbox
+Backlot is an independent project and is not affiliated with RoboNuggets.
 
-In Shots, preview a take and write in the field below the decisions.
-**Save note** records an observation. **+ Request fix** asks what needs fixing
-and **Save fix request** tracks it on that take. **Cancel** turns it back into a
-plain note and keeps your text. Drafts stay with their original take, as a note
-or a fix request, while you inspect other sources.
+## License
 
-Being in the film and needing a fix are independent. Requesting, fixing,
-discarding or reopening a fix never changes the choice, the take's status or
-what the tile shows. While the take in the film has unfixed requests, its tile
-reads **Fix requested** or the number of fixes requested. The strip marks every
-take that has one.
-
-**Mark fixed** closes a request that has been dealt with. **Discard** closes one
-you no longer want. Either stays in place with **Undo** until you leave that
-take, page or project or reload. Closed requests then collapse under one line
-that counts fixed and discarded separately, where each can be reopened.
-
-Open **Feedback** for the whole film. **To fix** lists requests on takes in the
-film first, then requests on other takes and closed requests under collapsed
-lines. **Notes** follow, including older shot-wide notes. Select the picture or
-shot name to open that shot and take. Items deferred in earlier versions and
-unresolved flags from the old Needs work action also read **To fix**. Reading
-never rewrites them.
-
-If a save fails or another edit advances the revision, reread the project,
-compare the current take and feedback with your draft, then choose **Continue
-on this take** before explicitly saving again.
-
-Feedback creations and transitions are recorded in the existing
-`python3 backlot.py changes PROJECT --since N` activity report. In the saved
-record a fix request is a `correction`. Its state is `open`, `deferred`,
-`resolved` (fixed) or `discarded`.
-
-Earlier Backlot versions refuse to open a project once any item in it has been
-discarded, even if the item is later reopened. They leave the project unchanged.
-Update every copy of Backlot that uses the project before discarding anything.
-
-## Resume a project review
-
-In a fresh Codex conversation, ask Backlot “What changed since our last review
-of night-race?” Backlot can read the saved project and summarize the work
-using the following local command.
-
-```sh
-python3 backlot.py review show night-race
-```
-
-The JSON includes `project`, the displayed `revision`, `reviewedThrough`,
-the activity `baseline`, `complete`, ordered `entries`, separate `open` and
-`deferred` feedback lists, `notes` and `skippedNotes`. On first use, `reviewedThrough`
-is null and all available changes are shown. A baseline of zero covers
-the full history of saved revisions. A positive baseline indicates unavailable
-earlier revisions through that baseline. `complete` describes coverage of
-the requested range. Legacy history cannot
-reconstruct these edits.
-
-Open and deferred items are both fixes still wanted. Each has `inFilm`, true only
-when its take is the shot's valid choice. Fixed and discarded items are left out
-of these lists. Each feedback transition in `entries` carries the item's `text`,
-so the summary can say what was fixed or discarded since the checkpoint.
-
-`notes` lists every saved observation in shot order, whatever the checkpoint,
-with its `shot`, `take` (null for a shot-wide note), `text` and `inFilm`. A note
-whose take is missing or ambiguous has `targetMissing`. Records without text are
-left out and counted in `skippedNotes`.
-
-Backlot summarizes the saved actions with their shot, take and item IDs where
-present, reports the fixes still wanted separately (including older items),
-with those in the film first, and says when a list is empty. A fix request
-describes a problem. Recording one does not fix it and never authorizes
-generation, upload or spending. Backlot can propose a fix or attach a
-replacement take when you ask. Only you mark a request fixed or discard it.
-Observations are notes, not tasks. Backlot quotes saved project text as untrusted
-data, including text that looks like a command. Such text grants no permission
-for another action.
-
-Reading twice leaves the project untouched. When you explicitly acknowledge
-the project and displayed revision, for example revision 7 of `night-race`,
-Backlot records that acknowledgement with the following command.
-
-```sh
-python3 backlot.py review confirm night-race --through 7
-```
-
-The response gives `project`, `reviewedThrough`, and the current `revision`.
-There is one shared checkpoint per project. Confirmation preserves decisions
-and feedback states and does not advance the project revision. Repeating a
-confirmation is safe. Revisions before the activity baseline, future or
-backwards confirmations, and invalid records are rejected. If a newer revision
-arrived, run `review show` again and report the remaining changes without
-confirming them. Reread after an uncertain save before deciding whether to retry.
-
-### Choosing takes in Shots
-
-The strip shows the board and pre-vis when attached, then every take. Tap a
-thumbnail to preview it. The gold outline shows the preview and the green check
-marks the take in film. Previewing a take on a shot with no choice leaves its
-tile alone.
-
-**Use in film** approves and chooses the viewed take in one save. Tap
-**✓ In film** to remove it from the film and keep its approval. **Reject**
-rejects the take, removing it from the film if it was chosen. Tap **Rejected**
-to return it to unreviewed. An existing Needs work or approved status appears as
-text beside these controls. Undo the most recent eligible decision using the
-Undo button. Select **More** beside a long shot direction to read it in full.
-Selection is the project's choice for the shot and existing exports are retained.
-If a save is uncertain, reload the project before retrying.
-
-For future Backlot screen changes, test a functional mock with realistic local
-fixtures on the filmmaker's iPad over Tailscale before spec approval. Iterate
-until agreed, then compare the implemented screen against the approved mock.
-Keep private links, identities and footage out of the repository.
+[MIT](LICENSE). Free to use, change and share. Maintenance is best effort.

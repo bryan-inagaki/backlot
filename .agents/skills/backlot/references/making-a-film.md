@@ -133,7 +133,7 @@ python3 backlot.py attach night-race 01 v1 projects/night-race/media/takes/01-v1
 
 **Stop.** Shots page, the new take. They choose **Use in film** or **Request fix**. Suggest **Play all** to see it among the other shots, with storyboards and pre-vis standing in for shots not made yet. Do not build a video just to preview the cut. Then offer the next shot with its own price.
 
-For HappyWan with a pre-vis clip, Summit Point used `alibaba/happy-wan/reference-to-video` with `prompt`, `reference_image_urls`, `reference_video_urls`, `resolution`, `aspect_ratio`, `duration` and `audio`. Confirm these against the current schema.
+For HappyWan with a pre-vis clip, an earlier film used `alibaba/happy-wan/reference-to-video` with `prompt`, `reference_image_urls`, `reference_video_urls`, `resolution`, `aspect_ratio`, `duration` and `audio`. Confirm these against the current schema.
 
 ## 6. Finish
 
