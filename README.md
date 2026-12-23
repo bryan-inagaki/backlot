@@ -1,6 +1,6 @@
 # Backlot
 
-**See the film you're making with Codex.** Codex can create storyboards, animation, video and sound, but they end up as files and links scattered through a chat. Backlot puts them all in one place, shot by shot, so you can watch your film take shape and decide what stays.
+**See the film you're making with Astra.** [GPT-6.3 Astra](https://openai.com/index/introducing-gpt-6-3-astra/), working in Codex, can draw storyboards, animate a pre-vis, build sound and edit video. But it all ends up as files and links scattered through a chat. Backlot puts them all in one place, shot by shot, so you can watch your film take shape and decide what stays.
 
 ![Backlot with a shot open: the finished take, its storyboard and pre-vis, and buttons to use it in the film or request a fix](docs/examples/dustwalker/backlot.jpg)
 
@@ -10,18 +10,25 @@
 - **Tell Codex what to fix.** Leave a note or request a fix on the take you're watching. Then ask Codex to read your notes.
 - **Try different sound.** Play the film with any of your saved mixes.
 
-New work from Codex appears while Backlot is open. It runs in your browser, from your own computer.
+New work appears while Backlot is open. It runs in your browser, from your own computer.
+
+## Do you still need AI video?
+
+**Yes, for finished shots like the ones here.** They come from a paid AI video model. What Astra makes before and after is what gives you control over them:
+
+- **Before:** the storyboard and pre-vis settle the framing, movement and timing. The video model gets them to follow, so shots come out more consistent and you spend less on guesses.
+- **After:** Astra can make many changes to the finished video itself, such as colour, wording, effects, sound or a few extra frames, without paying for a new one. If the movement or camera is wrong, you fix the pre-vis and generate that shot again.
 
 ## From idea to finished film
 
-Backlot comes with a Codex skill that walks you through making the film. Codex does the making, and stops after every step so you can look at the result in Backlot. The process is based on the Cinema guide by [RoboNuggets](https://www.skool.com/robonuggets).
+Backlot comes with a Codex skill that walks you through making the film. Astra does the making, and stops after every step so you can look at the result in Backlot. The process is based on the Cinema guide by [RoboNuggets](https://www.skool.com/robonuggets).
 
 1. **Idea.** Say what the film is in a sentence or two.
 2. **Storyboard.** One picture per shot, timed to the length of the film.
 3. **Pre-vis.** A simple 3D version that settles camera and movement while changes are still free.
 4. **Look and sound.** Choose the style and plan what we hear.
-5. **Generate.** One shot at a time. You see the price and say yes before each one.
-6. **Finish.** Join the shots, add music and save the film.
+5. **Generate.** A paid AI video model turns each shot into finished video, one at a time. You see the price and say yes before each one.
+6. **Finish.** Make final edits, join the shots, add music and save the film.
 
 | Storyboard | Pre-vis | Finished shot |
 |---|---|---|
@@ -39,15 +46,17 @@ You need a Mac, [Codex](https://developers.openai.com/codex), Python 3.10 or new
 git clone https://github.com/bryan-inagaki/backlot.git ~/Movies/Backlot
 ```
 
-Open that folder in Codex and say:
+Open that folder in Codex, choose **GPT-6.3 Astra** as the model, and say:
 
 > $backlot I have an idea for a film. Walk me through it.
+
+Backlot was built and tested with Astra. Other models may struggle with the pre-vis and video edits.
 
 Codex opens Backlot in your browser when there is something to see. To open it yourself, double-click **Backlot.command**.
 
 ## Generating video
 
-You can go from idea to pre-vis without a video account. Finished shots are made with [fal.ai](https://fal.ai), which charges for each video. Backlot supports its HappyWan, Seedance 2.5 and Kling models.
+You can go from idea to pre-vis without a video account, using only your Codex plan. Finished shots are made with [fal.ai](https://fal.ai), which charges for each video. Backlot supports its HappyWan, Seedance 2.5 and Kling models.
 
 1. Install [Node](https://nodejs.org) and fal's [genmedia tool](https://github.com/fal-ai-community/genmedia-cli).
 2. Create a key in your [fal dashboard](https://fal.ai/dashboard/keys).
