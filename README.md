@@ -50,7 +50,7 @@ Tell it your idea. [GPT-6.3 Astra](https://openai.com/index/introducing-gpt-6-3-
 5. **Generate.** A paid AI video model makes each finished shot. You see the price and say yes before each one.
 6. **Finish.** Make final edits, join the shots, add music and save the film.
 
-The process is based on the Cinema guide by [RoboNuggets](https://www.skool.com/robonuggets).
+The process is based on [this video](https://www.youtube.com/watch?v=UYVDOcW9WvE) by RoboNuggets.
 
 ## The web app
 
@@ -146,7 +146,7 @@ To update, run `git pull` in the Backlot folder, then close and reopen Backlot.
 
 ## Credits
 
-Backlot's filmmaking process comes from the **Cinema guide by [RoboNuggets](https://www.skool.com/robonuggets)**: storyboard first, then a simple C++ pre-vis, then use that pre-vis to guide the finished video. Backlot turns that process into a Codex skill and adds the web app. If the process helps you, go and see their work.
+Backlot's filmmaking process comes from **RoboNuggets** and the video [Astra GPT-6.3 & C++ Just Unlocked a New Era for AI Video](https://www.youtube.com/watch?v=UYVDOcW9WvE): storyboard first, then a simple C++ pre-vis, then use that pre-vis to guide the finished video. Backlot turns that process into a Codex skill and adds the web app. If the process helps you, go and see their work.
 
 Backlot is an independent project and is not affiliated with RoboNuggets.
 
