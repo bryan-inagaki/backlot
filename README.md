@@ -1,6 +1,34 @@
-# Backlot
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/wordmark-dark.svg">
+    <img src="docs/images/wordmark-light.svg" width="400" alt="Backlot: an outline, a solid block and a finished gold frame, stacked">
+  </picture>
+</p>
 
-**A Codex skill and a web app for making short films with [GPT-6.3 Astra](https://openai.com/index/introducing-gpt-6-3-astra/).** The skill walks you from idea to finished film. The web app shows you everything you've made along the way.
+<p align="center">
+  <strong>Make short films with Astra, and see everything you've made.</strong><br>
+  A Codex skill that walks you from idea to finished film, and a web app that shows you every shot along the way.
+</p>
+
+<p align="center">
+  <a href="https://github.com/bryan-inagaki/backlot/releases/latest"><img src="https://img.shields.io/github/v/release/bryan-inagaki/backlot?color=FFBE54" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/platform-macOS-FFBE54" alt="Runs on macOS">
+  <img src="https://img.shields.io/badge/built%20for-GPT--6.3%20Astra-8492A6" alt="Built for GPT-6.3 Astra">
+  <img src="https://img.shields.io/badge/Codex-skill-8492A6" alt="Codex skill">
+  <img src="https://img.shields.io/badge/pre--vis-local%20C%2B%2B-8492A6" alt="Pre-vis made locally in C++">
+  <img src="https://img.shields.io/badge/video-fal.ai-8492A6" alt="Video generated through fal.ai">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-59636E" alt="License: MIT"></a>
+</p>
+
+<p align="center">
+  <a href="#get-started"><strong>Get started</strong></a> ·
+  <a href="#why-it-exists"><strong>Why it exists</strong></a> ·
+  <a href="#what-the-pre-vis-is-for"><strong>The pre-vis</strong></a> ·
+  <a href="docs/guide.md"><strong>User guide</strong></a> ·
+  <a href="#credits"><strong>Credits</strong></a>
+</p>
+
+---
 
 ![Backlot with a shot open: the finished take, its storyboard and pre-vis, and buttons to use it in the film or request a fix](docs/examples/dustwalker/backlot.jpg)
 
@@ -13,7 +41,7 @@ The first time I made a film this way, I did it all by hand, and ran into two pr
 
 ## The skill
 
-Tell it your idea. Astra does the making, and stops after each step so you can look and decide.
+Tell it your idea. [GPT-6.3 Astra](https://openai.com/index/introducing-gpt-6-3-astra/) does the making, and stops after each step so you can look and decide.
 
 1. **Idea.** Say what the film is in a sentence or two.
 2. **Storyboard.** One picture per shot, timed to the length of the film.
@@ -115,4 +143,6 @@ Backlot's filmmaking process comes from the **Cinema guide by [RoboNuggets](http
 
 Backlot is an independent project and is not affiliated with RoboNuggets.
 
-Backlot is free to use. Maintenance is best effort.
+## License
+
+[MIT](LICENSE). Free to use, change and share. Maintenance is best effort.
