@@ -1244,7 +1244,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 return self.send_error(404)
             return self.reply(public(pid, p)[0])
-        if path in ("/", "/style.css", "/app.js"):
+        if path in ("/", "/style.css", "/app.js", "/logo.svg"):
             f = ROOT / "web" / ("index.html" if path == "/" else path[1:])
             return self.reply(
                 f.read_bytes(), mimetypes.guess_type(f.name)[0] + "; charset=utf-8"
