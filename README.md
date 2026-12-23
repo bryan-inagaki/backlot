@@ -1,34 +1,46 @@
 # Backlot
 
-**See the film you're making with Astra.** [GPT-6.3 Astra](https://openai.com/index/introducing-gpt-6-3-astra/), working in Codex, can draw storyboards, animate a pre-vis, build sound and edit video. But it all ends up as files and links scattered through a chat. Backlot puts them all in one place, shot by shot, so you can watch your film take shape and decide what stays.
+**A Codex skill and a web app for making short films with [GPT-6.3 Astra](https://openai.com/index/introducing-gpt-6-3-astra/).** The skill walks you from idea to finished film. The web app shows you everything you've made along the way.
 
 ![Backlot with a shot open: the finished take, its storyboard and pre-vis, and buttons to use it in the film or request a fix](docs/examples/dustwalker/backlot.jpg)
 
-- **See every version of a shot.** Storyboard, pre-vis and every take sit side by side. Click one to watch it.
-- **Play the whole film at any stage.** Play all runs your shots in order, filling in with pre-vis or storyboards where there's no finished take yet.
-- **Choose what's in the film.** Pick the take you want for each shot, and change your mind later.
-- **Tell Codex what to fix.** Leave a note or request a fix on the take you're watching. Then ask Codex to read your notes.
-- **Try different sound.** Play the film with any of your saved mixes.
+## Why it exists
 
-New work appears while Backlot is open. It runs in your browser, from your own computer.
+The first time I made a film this way, I did it all by hand, and ran into two problems.
 
-## Do you still need AI video?
+1. **Keeping it consistent.** Every step depended on me remembering what to ask for and what we had already decided. **The skill fixes that.** It takes you through the same steps each time and carries your decisions from one to the next.
+2. **Seeing what I had.** I was constantly asking for links to files. There was no easy way to see what had been built, or to manage the takes that piled up as I made edits with Astra. **The web app fixes that.** Everything is in one place, shot by shot.
 
-**Yes, for finished shots like the ones here.** They come from a paid AI video model. What Astra makes before and after is what gives you control over them:
+## The skill
 
-- **Before:** the storyboard and pre-vis settle the framing, movement and timing. The video model gets them to follow, so shots come out more consistent and you spend less on guesses.
-- **After:** Astra can make many changes to the finished video itself, such as colour, wording, effects, sound or a few extra frames, without paying for a new one. If the movement or camera is wrong, you fix the pre-vis and generate that shot again.
-
-## From idea to finished film
-
-Backlot comes with a Codex skill that walks you through making the film. Astra does the making, and stops after every step so you can look at the result in Backlot. The process is based on the Cinema guide by [RoboNuggets](https://www.skool.com/robonuggets).
+Tell it your idea. Astra does the making, and stops after each step so you can look and decide.
 
 1. **Idea.** Say what the film is in a sentence or two.
 2. **Storyboard.** One picture per shot, timed to the length of the film.
-3. **Pre-vis.** A simple 3D version that settles camera and movement while changes are still free.
+3. **Pre-vis.** A simple 3D version of the film that settles how everything moves.
 4. **Look and sound.** Choose the style and plan what we hear.
-5. **Generate.** A paid AI video model turns each shot into finished video, one at a time. You see the price and say yes before each one.
+5. **Generate.** A paid AI video model makes each finished shot. You see the price and say yes before each one.
 6. **Finish.** Make final edits, join the shots, add music and save the film.
+
+The process is based on the Cinema guide by [RoboNuggets](https://www.skool.com/robonuggets).
+
+## The web app
+
+- **See every version of a shot.** Storyboard, pre-vis and every take sit side by side. Click one to watch it.
+- **Manage your takes.** Each edit or new version is kept as its own take. Choose the one you want in the film, and change your mind later.
+- **Play the whole film at any stage.** Play all runs your shots in order, using pre-vis or storyboards where there's no finished take yet.
+- **Ask for changes.** Leave a note or request a fix on the take you're watching, then ask Codex to read your notes.
+- **Try different sound.** Play the film with any of your saved mixes.
+
+It runs in your browser, from your own computer. New work appears while it's open.
+
+## What the pre-vis is for
+
+The pre-vis directs the film. It settles **where characters are, how they move, what the camera does and how long each shot lasts**, before you pay for any video.
+
+Astra makes it on your computer by writing a small C++ program, so there's no 3D software to learn and no video cost. Change it as often as you like.
+
+**It works for any style of film.** The pre-vis is always plain, colored shapes, because it only guides movement and timing. The look comes later. Here are three shots from *Dustwalker*, a 12-second film:
 
 | Storyboard | Pre-vis | Finished shot |
 |---|---|---|
@@ -36,7 +48,11 @@ Backlot comes with a Codex skill that walks you through making the film. Astra d
 | ![Storyboard: a boot stops above a seedling](docs/examples/dustwalker/02-storyboard.jpg) | ![Pre-vis: a boot stops above a seedling](docs/examples/dustwalker/02-previs.jpg) | ![Finished shot: a boot stops above a seedling](docs/examples/dustwalker/02-final.jpg) |
 | ![Storyboard: the robot shelters the seedling](docs/examples/dustwalker/03-storyboard.jpg) | ![Pre-vis: the robot shelters the seedling](docs/examples/dustwalker/03-previs.jpg) | ![Finished shot: the robot shelters the seedling](docs/examples/dustwalker/03-final.jpg) |
 
-*Dustwalker, a 12-second film. It began as "a robot walking through a post-apocalyptic wasteland."*
+## Do you still need AI video?
+
+**Yes, for finished shots like these.** The storyboard and pre-vis don't replace the AI video model. They give it something to follow, so shots come out more consistent and you spend less on guesses.
+
+Afterwards, Astra can make many changes to the finished video itself, such as color, wording, effects, sound or a few extra frames, without paying for a new one. If the movement or camera is wrong, fix the pre-vis and generate that shot again.
 
 ## Get started
 
@@ -52,7 +68,7 @@ Open that folder in Codex, choose **GPT-6.3 Astra** as the model, and say:
 
 Backlot was built and tested with Astra. Other models may struggle with the pre-vis and video edits.
 
-Codex opens Backlot in your browser when there is something to see. To open it yourself, double-click **Backlot.command**.
+Codex opens the web app when there is something to see. To open it yourself, double-click **Backlot.command**.
 
 ## Generating video
 
@@ -92,7 +108,7 @@ To update, run `git pull` in the Backlot folder, then close and reopen Backlot.
 
 ## Credits
 
-Backlot's filmmaking process comes from the **Cinema guide by [RoboNuggets](https://www.skool.com/robonuggets)**: storyboard first, then a simple C++ pre-vis, then use that pre-vis to guide the finished video. Backlot adds the visual place to review your film, and a Codex skill that walks you through the steps. If the process helps you, go and see their work.
+Backlot's filmmaking process comes from the **Cinema guide by [RoboNuggets](https://www.skool.com/robonuggets)**: storyboard first, then a simple C++ pre-vis, then use that pre-vis to guide the finished video. Backlot turns that process into a Codex skill and adds the web app. If the process helps you, go and see their work.
 
 Backlot is an independent project and is not affiliated with RoboNuggets.
 
