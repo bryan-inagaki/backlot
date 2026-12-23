@@ -1,6 +1,6 @@
 import {readFileSync, lstatSync, writeFileSync, mkdirSync, existsSync} from 'node:fs';
 import {homedir} from 'node:os';
-import {join, resolve, extname} from 'node:path';
+import {join, resolve, extname,dirname} from 'node:path';
 import {randomUUID, createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 
@@ -79,6 +79,7 @@ async function main(){
     if(cmd!=='download')return print(data);
     const video=data.video?.url;
     if(!falFile(video))stop('No fal video in this result.');
+    mkdirSync(dirname(resolve(id)),{recursive:true});
     // The key never leaves fal's API, so this request carries none.
     const res=await fetch(video,{redirect:'error',signal:AbortSignal.timeout(300000)});
     if(!res.ok)stop('Download failed: HTTP '+res.status);

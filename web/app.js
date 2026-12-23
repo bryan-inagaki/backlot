@@ -906,6 +906,7 @@ function openCut() {
     }
     if (held) { held = 0; film.onplaying?.(); }
     at += step;
+    film.ontimeupdate?.();
     if (at >= total) { at = total; stop(); return; }
     const i = parts.findLastIndex(x => x.start <= at + 1e-6);
     if (i !== now) show(i);
@@ -1197,7 +1198,7 @@ function sync(v = $("video"), src = $("#sound")?.src) {
   volume.gain.value = mixVolume;
   // Safari allows sound only after a click. This runs in the click that opened the page or chose the mix.
   context.resume();
-  let buffer, source, startedAt = 0, offset = 0, closed = false;
+  let buffer, source, startedAt = 0, offset = 0, seen = 0, closed = false;
   const position = () => offset + (context.currentTime - startedAt) * v.playbackRate;
   const pause = () => {
     if (!source) return;
@@ -1233,7 +1234,14 @@ function sync(v = $("video"), src = $("#sound")?.src) {
   };
   v.onpause = v.onwaiting = v.onseeking = v.onended = pause;
   v.onplaying = v.onseeked = start;
-  v.onratechange = () => { pause(); start(); };
+  // Safari holds the picture for a moment after a speed change without saying so. Stay silent until it moves.
+  v.onratechange = () => { pause(); seen = v.currentTime; };
+  // Put the sound back in place only when it is clearly off, and never more than once a second.
+  v.ontimeupdate = () => {
+    if (v.currentTime === seen) return;
+    seen = v.currentTime;
+    if (!source || (Math.abs(position() - seen) > 0.25 && context.currentTime - startedAt > 1)) start();
+  };
   fetch(src).then(r => { if (!r.ok) throw Error("Mix unavailable"); return r.arrayBuffer(); })
     .then(data => context.decodeAudioData(data))
     .then(decoded => { buffer = decoded; start(); })

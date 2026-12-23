@@ -154,7 +154,7 @@ globalThis.fetch=async(url,o={})=>{
                               env=dict(HOME=str(self.home), PATH=os.environ["PATH"], **env), capture_output=True, text=True)
 
     def test_download_saves_once_without_sending_the_key(self):
-        out = self.home / "take.mp4"
+        out = self.home / "takes/new/take.mp4"
         done = self.fal("download", "req1", out)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(out.read_text(), "film")
@@ -231,6 +231,14 @@ const $=q=>q==='video'?v:a, notify=m=>log.push(m), take=()=>log.splice(0);
   assert.deepEqual(take(),[]); assert.equal(v.playbackRate,1);
   v.seeking=true; v.onseeking(); v.currentTime=3; v.seeking=false; v.onseeked(); v.onplaying();
   assert.deepEqual(take(),['stop',3]);
+  // A speed change stays silent while the picture is held, then restarts once in place.
+  v.playbackRate=2; v.onratechange(); v.ontimeupdate(); clock+=1; v.ontimeupdate(); assert.deepEqual(take(),['stop']);
+  v.currentTime=3.1; v.ontimeupdate(); assert.deepEqual(take(),[3.1]);
+  v.playbackRate=1; v.onratechange(); v.currentTime=3.2; v.ontimeupdate(); take();
+  // Small drift is left alone. Clear drift is put right once, not repeatedly.
+  clock+=2; v.currentTime=5.0; v.ontimeupdate(); assert.deepEqual(take(),[]);
+  clock+=2; v.currentTime=6; v.ontimeupdate(); assert.deepEqual(take(),['stop',6]);
+  clock+=.5; v.currentTime=6.1; v.ontimeupdate(); assert.deepEqual(take(),[]);
   v.muted=false; v.onvolumechange(); assert(v.muted);
   v.paused=true; v.onpause(); assert.deepEqual(take(),['stop']);
   v.paused=false; v.onplaying(); take(); stopMix(); assert.deepEqual(take(),['stop']);

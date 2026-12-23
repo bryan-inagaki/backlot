@@ -144,8 +144,8 @@ Decide with the filmmaker how to handle each fix.
 
 Before each local render state the length, resolution, sound and $0 cost, and wait for an OK. Attach a repaired shot as a new take.
 
-To cut a shot that already has a take, leave it in the shot list and out of the joined film. Tell the filmmaker it stays in Backlot as a record. `check` will then report that shot and the length difference, which is expected.
+To cut a shot that already has a take, leave it in the shot list and out of the joined film. Tell the filmmaker it stays in Backlot as a record, and that **Play all** still plays it. `check` will then report that shot and the length difference, which is expected.
 
-When every shot staying in the film has a chosen take, have them watch **Play all** on the Shots page and settle the order, timing and sound. Then ask to join them and add whatever the saved sound plan still needs, such as music, and link the result with `link <slug> film final-v1 <path> --label "Final v1"`.
+When every shot staying in the film has a chosen take, have them watch **Play all** on the Shots page and settle the order, timing and sound. If a shot has been cut, Play all still includes it and everything after it runs late, so judge timing and sound on the joined film instead. Then ask to join them and add whatever the saved sound plan still needs, such as music, and link the result with `link <slug> film final-v1 <path> --label "Final v1"`.
 
 **Stop.** Film & sound. Ask them to pick the final version in the PICTURE menu, watch it start to end and press **Select film** if they are happy. **Show in Finder** under Video files opens the folder it is in, so do not give them a path. Then run `python3 backlot.py check <slug>` and explain anything it reports.
